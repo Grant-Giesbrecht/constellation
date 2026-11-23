@@ -1,5 +1,6 @@
 from constellation.base import *
-from hallett.core import lin_to_dB
+import math
+from stardust.units import lin_to_dB
 
 def plot_vna_mag(data:dict, label:str=""):
 	''' Helper function to plot the data output from a VNA get_trace_data() call.
@@ -359,3 +360,254 @@ class BasicVectorNetworkAnalyzerCtg(Driver):
 		# Skipping - not sure how to handle querying number of traces
 		self.warning(f">:qapply_state()< not implemented.")
 	
+
+def tdr_time_to_distance(time_s:float, velocity_factor:float=1.0) -> float:
+	''' Converts a TDR time-axis value to distance along the line. TDR time is round trip (the
+	pulse goes out and the reflection comes back), hence the factor of 2.
+	
+	Args:
+		time_s (float): Time on the TDR axis, in seconds.
+		velocity_factor (float): Propagation speed as a fraction of c (e.g. ~0.66 for PTFE coax).
+	
+	Returns:
+		float: Distance to the reflection, in meters.
+	'''
+	
+	return time_s * 299792458.0 * velocity_factor / 2.0
+
+class VNATDRTraceState(InstrumentState):
+	""" Time-domain settings for one trace. Time-domain transforms are per trace, not per
+	channel, so the same channel can show S11 in frequency domain beside S11 as a TDR step.
+	"""
+	
+	__state_fields__ = ("trace_name", "enabled", "mode", "stimulus", "time_start", "time_stop", "window", "edge_time")
+	
+	def __init__(self, log:plf.LogPile=None):
+		super().__init__(log=log)
+		
+		self.add_param("trace_name", unit="") # Matches VNATraceState.id_str
+		self.add_param("enabled", unit="bool")
+		self.add_param("mode", unit="") # e.g. TDRMixin.MODE_LOWPASS
+		self.add_param("stimulus", unit="") # e.g. TDRMixin.STIM_STEP
+		self.add_param("time_start", unit="s")
+		self.add_param("time_stop", unit="s")
+		self.add_param("window", unit="") # e.g. TDRMixin.WINDOW_NORMAL
+		self.add_param("edge_time", unit="s")
+
+class VNATDRMixinState(InstrumentState):
+	
+	__state_fields__ = ("traces",)
+	
+	def __init__(self, log:plf.LogPile=None):
+		super().__init__(log=log)
+		
+		# Created lazily, like the core VNA's traces - an entry appears the first time a TDR
+		# setting is touched for a trace. Looked up by trace NAME (see TDRMixin._tdr_slot), not
+		# by the core trace index, because the core indices are renumbered by every refresh.
+		self.add_param("traces", unit="", value=IndexedList(first_index=1, num_indices=128, validate_type=VNATDRTraceState, log=log))
+
+class TDRMixin:
+	''' Time domain reflectometry for VNAs that offer it (typically as a licensed option).
+	
+	A VNA does TDR by measuring in the frequency domain and inverse-transforming the result,
+	so these settings sit *on top of* an ordinary S-parameter trace: enable the transform on a
+	trace, pick how the frequency data is windowed and which stimulus to synthesize, and read
+	the trace back as a function of time. TDR is normally S11 or S22 in `FORM_REAL`.
+	
+	Use as `class MyVNA(BasicVectorNetworkAnalyzerCtg, TDRMixin)`. All settings are per trace,
+	addressed by the same trace names as `get_trace_data()`.
+	'''
+	
+	__state_key__ = "tdr"
+	__state_fragment__ = VNATDRMixinState
+	
+	# Transform type. Low-pass needs a harmonic frequency grid (see apply_tdr_lowpass_grid()) and
+	# can synthesize a step; band-pass takes any grid and gives an impulse response only.
+	MODE_LOWPASS = "tdr-mode-lowpass"
+	MODE_BANDPASS = "tdr-mode-bandpass"
+	
+	# Stimulus to synthesize (low-pass mode only)
+	STIM_STEP = "tdr-stim-step"
+	STIM_IMPULSE = "tdr-stim-impulse"
+	
+	# Window applied to the frequency data before transforming, named by how hard it suppresses
+	# ringing: MINIMUM is rectangular (sharpest edges, worst ringing), MAXIMUM is the smoothest.
+	WINDOW_MINIMUM = "tdr-window-minimum"
+	WINDOW_NORMAL = "tdr-window-normal"
+	WINDOW_MAXIMUM = "tdr-window-maximum"
+	
+	def _tdr_fragment(self):
+		return self.state.state_fragments[self.__state_key__]
+	
+	def _tdr_slot(self, trace_name:str):
+		''' Index of the trace's entry in the TDR fragment, creating it on first use. Returns None
+		(with an error logged) if the trace doesn't exist.
+		
+		In dummy mode a new entry is seeded with plausible values, since a dummy getter can only
+		read back what is tracked. On real hardware it is left empty rather than asserting
+		defaults the instrument may not have.
+		'''
+		
+		if self._get_trace_idx(trace_name) is None:
+			self.error(f"Cannot access TDR settings. Trace >'{trace_name}'< does not exist.")
+			return None
+		
+		traces = self._tdr_fragment().traces
+		
+		for idx, entry in traces.populated_items():
+			if entry.trace_name == trace_name:
+				return idx
+		
+		idx = traces.first_index
+		while traces.idx_is_populated(idx):
+			idx += 1
+		
+		entry = VNATDRTraceState(log=self.log)
+		entry.trace_name = trace_name
+		if self.dummy:
+			entry.enabled = False
+			entry.mode = TDRMixin.MODE_LOWPASS
+			entry.stimulus = TDRMixin.STIM_STEP
+			entry.time_start = 0.0
+			entry.time_stop = 10e-9
+			entry.window = TDRMixin.WINDOW_NORMAL
+			entry.edge_time = 100e-12
+		traces[idx] = entry
+		
+		return idx
+	
+	def _tdr_set(self, getter:callable, field:str, value, trace_name:str):
+		''' Shared body of every TDR setter. '''
+		
+		idx = self._tdr_slot(trace_name)
+		if idx is None:
+			return
+		self.modify_state(lambda: getter(trace_name), ["traces", field], value, indices=[idx], fragment=self.__state_key__)
+	
+	def _tdr_get(self, field:str, trace_name:str):
+		''' Shared body of every TDR getter. '''
+		
+		idx = self._tdr_slot(trace_name)
+		if idx is None:
+			return None
+		return self.modify_state(None, ["traces", field], self._super_hint, indices=[idx], fragment=self.__state_key__)
+	
+	@abstractmethod
+	def set_tdr_enable(self, enable:bool, trace_name:str):
+		self._tdr_set(self.get_tdr_enable, "enabled", enable, trace_name)
+	
+	@abstractmethod
+	def get_tdr_enable(self, trace_name:str):
+		return self._tdr_get("enabled", trace_name)
+	
+	@abstractmethod
+	def set_tdr_mode(self, mode:str, trace_name:str):
+		self._tdr_set(self.get_tdr_mode, "mode", mode, trace_name)
+	
+	@abstractmethod
+	def get_tdr_mode(self, trace_name:str):
+		return self._tdr_get("mode", trace_name)
+	
+	@abstractmethod
+	def set_tdr_stimulus(self, stimulus:str, trace_name:str):
+		self._tdr_set(self.get_tdr_stimulus, "stimulus", stimulus, trace_name)
+	
+	@abstractmethod
+	def get_tdr_stimulus(self, trace_name:str):
+		return self._tdr_get("stimulus", trace_name)
+	
+	@abstractmethod
+	def set_tdr_time_start(self, time_s:float, trace_name:str):
+		self._tdr_set(self.get_tdr_time_start, "time_start", time_s, trace_name)
+	
+	@abstractmethod
+	def get_tdr_time_start(self, trace_name:str):
+		return self._tdr_get("time_start", trace_name)
+	
+	@abstractmethod
+	def set_tdr_time_stop(self, time_s:float, trace_name:str):
+		self._tdr_set(self.get_tdr_time_stop, "time_stop", time_s, trace_name)
+	
+	@abstractmethod
+	def get_tdr_time_stop(self, trace_name:str):
+		return self._tdr_get("time_stop", trace_name)
+	
+	@abstractmethod
+	def set_tdr_window(self, window:str, trace_name:str):
+		self._tdr_set(self.get_tdr_window, "window", window, trace_name)
+	
+	@abstractmethod
+	def get_tdr_window(self, trace_name:str):
+		return self._tdr_get("window", trace_name)
+	
+	@abstractmethod
+	def set_tdr_edge_time(self, time_s:float, trace_name:str):
+		''' Sets the synthesized stimulus's edge speed: the 10-90% rise time of a step, or the
+		width of an impulse, whichever the trace's mode/stimulus currently produces. It is the
+		main limit on TDR resolution, and can't be faster than the sweep bandwidth allows. '''
+		self._tdr_set(self.get_tdr_edge_time, "edge_time", time_s, trace_name)
+	
+	@abstractmethod
+	def get_tdr_edge_time(self, trace_name:str):
+		return self._tdr_get("edge_time", trace_name)
+	
+	@abstractmethod
+	def apply_tdr_lowpass_grid(self, trace_name:str):
+		''' Retunes the trace's channel to the harmonic frequency grid low-pass mode requires
+		(start = step, stop = N * step). This CHANGES the channel's start/stop frequency and
+		point count, so the driver should refresh those afterward. Not a state-tracked
+		parameter, just an action. '''
+		pass
+	
+	@abstractmethod
+	def get_tdr_data(self, trace_name:str):
+		''' Reads a TDR trace as a function of time. Returns the same dict shape as
+		get_trace_data(), except x is time:
+		
+			* x: time (s), round trip - see tdr_time_to_distance()
+			* y: the trace as formatted on the instrument. Real-valued; for a TDR step response
+			  use FORM_REAL, which reads as reflection coefficient. (Not complex.)
+			* x_units: 's'
+			* y_units: Units of the current format
+		
+		Returns None on failure.
+		'''
+		
+		if self.dummy:
+			return self._dummy_tdr_data(trace_name)
+		
+		return self._super_hint
+	
+	def _dummy_tdr_data(self, trace_name:str):
+		''' Synthesizes a plausible step-response TDR trace from the dummy TDR/channel state: a
+		50 ohm line with a short 75 ohm section at 2-4 ns and an open end at 8 ns. Invented data,
+		like the VNA's synthetic S-parameters, but it follows the configured time span, point
+		count and edge time. '''
+		
+		erf = np.vectorize(math.erf)
+		
+		idx = self._tdr_slot(trace_name)
+		if idx is None:
+			return None
+		entry = self._tdr_fragment().traces[idx]
+		
+		npoints = None
+		# Drivers attach .channel to trace state ad hoc (it's not a declared field), and the
+		# dummy trace doesn't have one
+		ch = getattr(self.state.traces[self._get_trace_idx(trace_name)], 'channel', None)
+		if ch is None:
+			ch = self.first_channel
+		if self.state.channels.idx_is_populated(ch):
+			npoints = self.state.get(["channels", "num_points"], indices=[ch])
+		if not npoints or npoints < 2:
+			npoints = 201
+		
+		t = np.linspace(entry.time_start, entry.time_stop, int(npoints))
+		edge = max(entry.edge_time or 100e-12, 1e-12)
+		
+		def step(t0):
+			return 0.5 * (1 + erf((t - t0) / (0.8 * edge)))
+		
+		gamma = 0.2*step(2e-9) - 0.2*step(4e-9) + 1.0*step(8e-9)
+		
+		return {"x": [float(v) for v in t], "y": [float(v) for v in gamma], "x_units": "s", "y_units": "reflection coefficient, unitless"}

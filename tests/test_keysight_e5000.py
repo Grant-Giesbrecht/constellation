@@ -170,3 +170,145 @@ def test_clear_traces_resets_each_channel_to_one_trace():
 	
 	sent = writes(vna)
 	assert "CALC1:PAR:COUN 1" in sent and "CALC2:PAR:COUN 1" in sent
+
+# ---------------------------------------------------------------------------
+# TDR (TDRMixin)
+# ---------------------------------------------------------------------------
+
+from constellation.all import TDRMixin, tdr_time_to_distance
+
+def tdr_vna(table=None, binary=None):
+	vna = make_canned({**TWO_CHANNELS, **(table or {})}, binary)
+	vna.refresh_channels_and_traces()
+	return vna
+
+def test_mixin_is_discovered_and_gets_a_state_fragment():
+	vna = KeysightE5000("DUMMY", make_log(), dummy=True)
+	assert "tdr" in vna.state.state_fragments
+
+def test_dummy_tdr_settings_round_trip():
+	vna = KeysightE5000("DUMMY", make_log(), dummy=True)
+	name = vna.state.traces[vna.first_trace].id_str
+	
+	assert vna.get_tdr_enable(name) is False
+	vna.set_tdr_enable(True, name)
+	vna.set_tdr_mode(TDRMixin.MODE_BANDPASS, name)
+	vna.set_tdr_stimulus(TDRMixin.STIM_IMPULSE, name)
+	vna.set_tdr_time_stop(25e-9, name)
+	vna.set_tdr_window(TDRMixin.WINDOW_MAXIMUM, name)
+	vna.set_tdr_edge_time(50e-12, name)
+	
+	assert vna.get_tdr_enable(name) is True
+	assert vna.get_tdr_mode(name) == TDRMixin.MODE_BANDPASS
+	assert vna.get_tdr_stimulus(name) == TDRMixin.STIM_IMPULSE
+	assert vna.get_tdr_time_stop(name) == pytest.approx(25e-9)
+	assert vna.get_tdr_window(name) == TDRMixin.WINDOW_MAXIMUM
+	assert vna.get_tdr_edge_time(name) == pytest.approx(50e-12)
+
+def test_dummy_tdr_data_follows_the_configured_span_and_has_structure():
+	vna = KeysightE5000("DUMMY", make_log(), dummy=True)
+	name = vna.state.traces[vna.first_trace].id_str
+	vna.set_tdr_time_start(0.0, name)
+	vna.set_tdr_time_stop(20e-9, name)
+	
+	data = vna.get_tdr_data(name)
+	assert data["x_units"] == "s"
+	assert data["x"][0] == pytest.approx(0.0) and data["x"][-1] == pytest.approx(20e-9)
+	assert len(data["x"]) == len(data["y"]) == vna.get_num_points()
+	assert not any(isinstance(v, complex) for v in data["y"])
+	assert data["y"][0] == pytest.approx(0.0, abs=1e-6)    # matched line before the first discontinuity
+	assert data["y"][-1] == pytest.approx(1.0, abs=1e-3)   # open circuit at the end
+
+def test_tdr_on_unknown_trace_is_refused_and_creates_no_state():
+	vna = KeysightE5000("DUMMY", make_log(), dummy=True)
+	vna.set_tdr_enable(True, "nope")
+	assert vna.get_tdr_enable("nope") is None
+	assert vna.get_tdr_data("nope") is None
+	assert len(list(vna.state.state_fragments["tdr"].traces)) == 0
+
+def test_tdr_scpi_selects_the_trace_first_and_uses_its_channel():
+	vna = tdr_vna()
+	vna.relay.sent.clear()
+	vna.set_tdr_enable(True, "Ch2_Tr1")
+	vna.set_tdr_mode(TDRMixin.MODE_LOWPASS, "Ch1_Tr2")
+	vna.set_tdr_stimulus(TDRMixin.STIM_STEP, "Ch1_Tr2")
+	vna.set_tdr_time_start(-1e-9, "Ch1_Tr2")
+	vna.set_tdr_time_stop(5e-9, "Ch1_Tr2")
+	vna.set_tdr_window(TDRMixin.WINDOW_NORMAL, "Ch1_Tr2")
+	
+	# Setters read the value back, which selects the trace again - so compare the commands that
+	# do something, and check the select that precedes the first one separately.
+	assert writes(vna)[0] == "CALC2:PAR1:SEL"
+	assert [c for c in writes(vna) if not c.endswith(":SEL")] == [
+		"CALC2:TRAN:TIME:STAT ON", "CALC1:TRAN:TIME:TYPE LPAS", "CALC1:TRAN:TIME:STIM STEP",
+		"CALC1:TRAN:TIME:STAR -1e-09", "CALC1:TRAN:TIME:STOP 5e-09", "CALC1:TRAN:TIME:KBES 6.0",
+	]
+	# ...and every write is preceded by a select of the right trace
+	sent = writes(vna)
+	assert sent.index("CALC1:TRAN:TIME:TYPE LPAS") > sent.index("CALC1:PAR2:SEL")
+
+def test_tdr_getters_parse_replies_and_update_state():
+	vna = tdr_vna({"CALC1:TRAN:TIME:STAT?": "+1", "CALC1:TRAN:TIME:TYPE?": "BPAS",
+		"CALC1:TRAN:TIME:STIM?": "IMP", "CALC1:TRAN:TIME:STAR?": "-1.0E-9", "CALC1:TRAN:TIME:KBES?": "+13"})
+	n = "Ch1_Tr1"
+	
+	assert vna.get_tdr_enable(n) is True
+	assert vna.get_tdr_mode(n) == TDRMixin.MODE_BANDPASS
+	assert vna.get_tdr_stimulus(n) == TDRMixin.STIM_IMPULSE
+	assert vna.get_tdr_time_start(n) == pytest.approx(-1e-9)
+	assert vna.get_tdr_window(n) == TDRMixin.WINDOW_MAXIMUM
+	
+	entry = list(vna.state.state_fragments["tdr"].traces)[0]
+	assert entry.trace_name == n and entry.enabled is True and entry.mode == TDRMixin.MODE_BANDPASS
+
+def test_tdr_settings_are_tracked_per_trace():
+	vna = tdr_vna({"CALC1:TRAN:TIME:STAT?": "1"})
+	vna.get_tdr_enable("Ch1_Tr1")
+	vna.set_tdr_enable(False, "Ch1_Tr2")
+	# set_ reads back through the (canned) getter, which answers "1" - what matters is two entries
+	assert sorted(e.trace_name for e in vna.state.state_fragments["tdr"].traces) == ["Ch1_Tr1", "Ch1_Tr2"]
+
+def test_edge_time_uses_rise_time_for_a_step_and_width_for_an_impulse():
+	step = tdr_vna({"CALC1:TRAN:TIME:TYPE?": "LPAS", "CALC1:TRAN:TIME:STIM?": "STEP"})
+	step.relay.sent.clear()
+	step.set_tdr_edge_time(1e-10, "Ch1_Tr1")
+	assert "CALC1:TRAN:TIME:STEP:RTIM 1e-10" in step.relay.sent
+	
+	imp = tdr_vna({"CALC1:TRAN:TIME:TYPE?": "LPAS", "CALC1:TRAN:TIME:STIM?": "IMP"})
+	imp.relay.sent.clear()
+	imp.set_tdr_edge_time(1e-10, "Ch1_Tr1")
+	assert "CALC1:TRAN:TIME:IMP:WIDT 1e-10" in imp.relay.sent
+	
+	# Band-pass is impulse-only, whatever STIM says
+	bp = tdr_vna({"CALC1:TRAN:TIME:TYPE?": "BPAS", "CALC1:TRAN:TIME:STIM?": "STEP"})
+	bp.relay.sent.clear()
+	bp.set_tdr_edge_time(1e-10, "Ch1_Tr1")
+	assert "CALC1:TRAN:TIME:IMP:WIDT 1e-10" in bp.relay.sent
+
+def test_lowpass_grid_action_refreshes_the_channel_frequencies():
+	vna = tdr_vna()
+	vna.relay.sent.clear()
+	vna.relay.table["SENS1:FREQ:STAR?"] = "+3.0E+6"
+	vna.apply_tdr_lowpass_grid("Ch1_Tr1")
+	
+	assert "CALC1:TRAN:TIME:LPFR" in vna.relay.sent
+	assert vna.state.get(["channels", "freq_start"], indices=[1]) == pytest.approx(3e6)
+
+def test_tdr_data_is_real_with_a_time_axis_from_the_configured_span():
+	vna = tdr_vna({"CALC1:TRAN:TIME:STAR?": "0", "CALC1:TRAN:TIME:STOP?": "+4.0E-9", "CALC1:SEL:FORM?": "REAL"},
+		binary={"CALC1:SEL:DATA:FDAT?": [0.0, 0, 0.5, 0, 1.0, 0, 1.0, 0, 0.9, 0]})
+	data = vna.get_tdr_data("Ch1_Tr1")
+	
+	assert data["y"] == [0.0, 0.5, 1.0, 1.0, 0.9]
+	assert data["x"] == pytest.approx([0, 1e-9, 2e-9, 3e-9, 4e-9])
+	assert data["x_units"] == "s" and data["y_units"] == "unitless"
+	sent = vna.relay.sent
+	assert sent.index("CALC1:PAR1:SEL") < sent.index("CALC1:SEL:DATA:FDAT?")
+
+def test_has_tdr_option_reads_the_option_list():
+	assert make_canned({"*OPT?": '"245,010,SA1"'}).has_tdr_option() is True
+	assert make_canned({"*OPT?": "245"}).has_tdr_option() is False
+
+def test_tdr_time_to_distance_is_round_trip():
+	assert tdr_time_to_distance(10e-9) == pytest.approx(1.499, abs=1e-3)       # 10 ns round trip ~ 1.5 m in free space
+	assert tdr_time_to_distance(10e-9, velocity_factor=0.66) == pytest.approx(0.989, abs=1e-3)

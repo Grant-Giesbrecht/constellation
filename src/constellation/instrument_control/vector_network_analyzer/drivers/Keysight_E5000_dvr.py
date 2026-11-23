@@ -18,6 +18,11 @@ Where this differs from the R&S ZVA driver it was started from:
   therefore resets every channel to a single trace.
 - **One source power per channel.** There is no per-port power on this instrument, so
   `set_power`/`get_power` take only a channel.
+- **Time domain / TDR (`TDRMixin`) needs the time-domain analysis option** (Option 010 / the
+  `CALC<ch>:TRAN:TIME` commands). The class always inherits the mixin, since the option is a
+  license and not a different model; on an instrument without it those commands just error.
+  `has_tdr_option()` checks `*OPT?` first. The separate Enhanced Time Domain Analysis
+  (E5071C-TDR) software adds its own setup and eye-diagram commands, which are NOT covered.
 - **Binary transfers go through `Driver.query_binary()`** (and so work over a networked relay),
   not through `relay.inst`.
 
@@ -56,7 +61,21 @@ MEASUREMENT_CODES = {
 }
 MEASUREMENT_CODES_INV = {code: meas for meas, code in MEASUREMENT_CODES.items()}
 
-class KeysightE5000(BasicVectorNetworkAnalyzerCtg):
+# Category constants <-> the tokens the `CALC<ch>:TRAN:TIME` commands use.
+TDR_MODE_CODES = {TDRMixin.MODE_LOWPASS: "LPAS", TDRMixin.MODE_BANDPASS: "BPAS"}
+TDR_MODE_CODES_INV = {code: mode for mode, code in TDR_MODE_CODES.items()}
+TDR_STIM_CODES = {TDRMixin.STIM_STEP: "STEP", TDRMixin.STIM_IMPULSE: "IMP"}
+TDR_STIM_CODES_INV = {code: stim for stim, code in TDR_STIM_CODES.items()}
+
+# The instrument windows with a Kaiser-Bessel shape, set by its beta parameter (0 - 13). These
+# are the three presets the front panel offers; any other beta read back is mapped to the
+# nearest of them.
+TDR_WINDOW_BETA = {TDRMixin.WINDOW_MINIMUM: 0.0, TDRMixin.WINDOW_NORMAL: 6.0, TDRMixin.WINDOW_MAXIMUM: 13.0}
+
+# What the formatted trace means, for the y_units of get_tdr_data()
+TDR_FORMAT_UNITS = {"MLOG": "dB", "MLIN": "unitless", "REAL": "unitless", "IMAG": "unitless", "SWR": "unitless", "PHAS": "deg"}
+
+class KeysightE5000(BasicVectorNetworkAnalyzerCtg, TDRMixin):
 
 	MAX_CHANNELS = 9
 	MAX_TRACES_PER_CHANNEL = 9
@@ -353,3 +372,179 @@ class KeysightE5000(BasicVectorNetworkAnalyzerCtg):
 
 	def refresh_data(self):
 		pass
+	
+	def has_tdr_option(self) -> bool:
+		''' Whether the instrument lists the time-domain analysis option (010) in `*OPT?`.
+		Unverified against a real option string, so False means "not reported", not proof it's
+		missing. Always True in dummy mode. '''
+		
+		if self.dummy:
+			return True
+		
+		options = [o.strip().strip('"') for o in self.query("*OPT?").split(",")]
+		return "010" in options
+	
+	def _tdr_select(self, trace_name:str):
+		''' Makes the named trace the selected one on its channel, since the transform
+		commands act on the selected trace. Returns (channel, trace number), or None. '''
+		
+		addr = self._address_of(trace_name)
+		if addr is None:
+			return None
+		
+		channel, n = addr
+		self.write(f"CALC{channel}:PAR{n}:SEL")
+		return addr
+	
+	@superreturn
+	def set_tdr_enable(self, enable:bool, trace_name:str):
+		addr = self._tdr_select(trace_name)
+		if addr:
+			self.write(f"CALC{addr[0]}:TRAN:TIME:STAT {bool_to_ONOFF(enable)}")
+	
+	@superreturn
+	def get_tdr_enable(self, trace_name:str):
+		addr = self._tdr_select(trace_name)
+		if addr:
+			return str_to_bool(self.query(f"CALC{addr[0]}:TRAN:TIME:STAT?"))
+	
+	@superreturn
+	def set_tdr_mode(self, mode:str, trace_name:str):
+		if mode not in TDR_MODE_CODES:
+			self.error(f"Unrecognized TDR mode >{mode}<.")
+			return
+		addr = self._tdr_select(trace_name)
+		if addr:
+			self.write(f"CALC{addr[0]}:TRAN:TIME:TYPE {TDR_MODE_CODES[mode]}")
+	
+	@superreturn
+	def get_tdr_mode(self, trace_name:str):
+		addr = self._tdr_select(trace_name)
+		if addr:
+			return TDR_MODE_CODES_INV.get(self.query(f"CALC{addr[0]}:TRAN:TIME:TYPE?").strip().upper())
+	
+	@superreturn
+	def set_tdr_stimulus(self, stimulus:str, trace_name:str):
+		if stimulus not in TDR_STIM_CODES:
+			self.error(f"Unrecognized TDR stimulus >{stimulus}<.")
+			return
+		addr = self._tdr_select(trace_name)
+		if addr:
+			self.write(f"CALC{addr[0]}:TRAN:TIME:STIM {TDR_STIM_CODES[stimulus]}")
+	
+	@superreturn
+	def get_tdr_stimulus(self, trace_name:str):
+		addr = self._tdr_select(trace_name)
+		if addr:
+			return TDR_STIM_CODES_INV.get(self.query(f"CALC{addr[0]}:TRAN:TIME:STIM?").strip().upper())
+	
+	@superreturn
+	def set_tdr_time_start(self, time_s:float, trace_name:str):
+		addr = self._tdr_select(trace_name)
+		if addr:
+			self.write(f"CALC{addr[0]}:TRAN:TIME:STAR {time_s}")
+	
+	@superreturn
+	def get_tdr_time_start(self, trace_name:str):
+		addr = self._tdr_select(trace_name)
+		if addr:
+			return float(self.query(f"CALC{addr[0]}:TRAN:TIME:STAR?"))
+	
+	@superreturn
+	def set_tdr_time_stop(self, time_s:float, trace_name:str):
+		addr = self._tdr_select(trace_name)
+		if addr:
+			self.write(f"CALC{addr[0]}:TRAN:TIME:STOP {time_s}")
+	
+	@superreturn
+	def get_tdr_time_stop(self, trace_name:str):
+		addr = self._tdr_select(trace_name)
+		if addr:
+			return float(self.query(f"CALC{addr[0]}:TRAN:TIME:STOP?"))
+	
+	@superreturn
+	def set_tdr_window(self, window:str, trace_name:str):
+		if window not in TDR_WINDOW_BETA:
+			self.error(f"Unrecognized TDR window >{window}<.")
+			return
+		addr = self._tdr_select(trace_name)
+		if addr:
+			self.write(f"CALC{addr[0]}:TRAN:TIME:KBES {TDR_WINDOW_BETA[window]}")
+	
+	@superreturn
+	def get_tdr_window(self, trace_name:str):
+		addr = self._tdr_select(trace_name)
+		if not addr:
+			return None
+		
+		beta = float(self.query(f"CALC{addr[0]}:TRAN:TIME:KBES?"))
+		nearest = min(TDR_WINDOW_BETA, key=lambda w: abs(TDR_WINDOW_BETA[w] - beta))
+		if abs(TDR_WINDOW_BETA[nearest] - beta) > 0.01:
+			self.warning(f"Kaiser-Bessel beta of >{beta}< is not one of the window presets, reporting nearest (>{nearest}<).")
+		return nearest
+	
+	def _tdr_edge_command(self, channel:int) -> str:
+		''' Command (without argument or '?') for the edge-speed setting that applies right now.
+		The instrument keeps two: step rise time for a low-pass step, impulse width for
+		everything else. Band-pass mode can only produce an impulse, and the STIM setting is
+		ignored there. '''
+		
+		mode = self.query(f"CALC{channel}:TRAN:TIME:TYPE?").strip().upper()
+		if mode != "BPAS":
+			if self.query(f"CALC{channel}:TRAN:TIME:STIM?").strip().upper() == "STEP":
+				return f"CALC{channel}:TRAN:TIME:STEP:RTIM"
+		return f"CALC{channel}:TRAN:TIME:IMP:WIDT"
+	
+	@superreturn
+	def set_tdr_edge_time(self, time_s:float, trace_name:str):
+		addr = self._tdr_select(trace_name)
+		if addr:
+			self.write(f"{self._tdr_edge_command(addr[0])} {time_s}")
+	
+	@superreturn
+	def get_tdr_edge_time(self, trace_name:str):
+		addr = self._tdr_select(trace_name)
+		if addr:
+			return float(self.query(f"{self._tdr_edge_command(addr[0])}?"))
+	
+	def apply_tdr_lowpass_grid(self, trace_name:str):
+		addr = self._tdr_select(trace_name)
+		if not addr:
+			return
+		
+		channel = addr[0]
+		self.write(f"CALC{channel}:TRAN:TIME:LPFR")
+		
+		# The instrument just rewrote the channel's frequency axis; bring state back in step.
+		self.get_freq_start(channel)
+		self.get_freq_end(channel)
+		self.get_num_points(channel)
+	
+	@superreturn
+	def get_tdr_data(self, trace_name:str):
+		addr = self._tdr_select(trace_name)
+		if not addr:
+			return None
+		channel, n = addr
+		
+		# 64-bit floats, little-endian - see get_trace_data()
+		self.write("FORM:DATA REAL")
+		self.write("FORM:BORD SWAP")
+		
+		# FDAT is the trace as displayed (so the transform and format are applied), as a
+		# (value, 0) pair per point
+		raw = self.query_binary(f"CALC{channel}:SEL:DATA:FDAT?", datatype='d')
+		if not raw:
+			self.error(f"No data returned for trace >'{trace_name}'<.")
+			return None
+		y_data = list(raw[0::2])
+		
+		# Time axis from the configured span rather than the stimulus-axis read, so it doesn't
+		# depend on how the instrument reports stimulus in the time domain.
+		t0 = float(self.query(f"CALC{channel}:TRAN:TIME:STAR?"))
+		t1 = float(self.query(f"CALC{channel}:TRAN:TIME:STOP?"))
+		times_s = list(np.linspace(t0, t1, len(y_data)))
+		
+		fmt = self.query(f"CALC{channel}:SEL:FORM?").strip().upper()
+		
+		return {'x': times_s, 'y': y_data, 'x_units': 's', 'y_units': TDR_FORMAT_UNITS.get(fmt, fmt)}
