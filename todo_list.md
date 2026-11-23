@@ -1184,6 +1184,19 @@ has been sent to hardware yet.**
 - [ ] **`RemoteTextCommandRelayListener` wrapping an `HTTPRelay`** should work (commands are text) but
       has not been run. `/Data/Time` at a 32768 buffer is ~700 KB of JSON, under the RPC warning
       threshold; a multi-megabyte buffer would cross it.
+- [ ] **`get_peak_level()`/`get_spectrum()` are slow against QA40x-rs - confirmed, ~40s per sweep
+      point.** Against QA40x-rs, both fall back to `_read_spectrum()`, which re-fetches the full
+      `/Data/Frequency/Input` and `/Data/Time/Input` blocks plus an extra `/PeakDbv` calibration
+      query on *every call* - even when consecutive calls are reading the same acquisition (the
+      `SessionId` has not changed since the last `send_manual_trigger()`). Measured directly against
+      real hardware: `POST /Acquisition` ~9s, each `get_peak_level()` ~10s, each `get_spectrum()`
+      ~7s - a loop reading peak+spectrum for input and output channels costs ~43s per sweep point,
+      matching timing instrumentation added to `MP5_measure_compression_ratio_more_nodes.py`.
+      Workaround: use QuantAsylum's official Windows application instead of QA40x-rs (its `/Data`
+      is already calibrated, so the expensive fallback path never runs). Real fix: a batch-call
+      method that captures once and reads peak/spectrum for every needed channel off it, deriving
+      the volts-per-unit calibration once per acquisition instead of on every getter call.
+      *confirmed (2026-11-22)*
 
 ### ~~BUG: `DataAcquisition` dummy setters drop every value~~ — FIXED 2026-11-13
 

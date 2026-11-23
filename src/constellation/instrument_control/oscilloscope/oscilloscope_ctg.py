@@ -701,19 +701,19 @@ def plot_waveform(waveform, axis=None, fig=None, osc:Oscilloscope=None, label=No
 
 	Args:
 		waveform:     dict with keys 'time_s', 'volt_V', and optionally 'channel',
-		              or a list of such dicts.
+					  or a list of such dicts.
 		axis:         matplotlib Axes to plot on. If None, one is created. Must not be given
-		              when separateaxes=True - there is no single axis to plot onto in that mode.
+					  when separateaxes=True - there is no single axis to plot onto in that mode.
 		fig:          matplotlib Figure to use when axis is None. If None, a new figure is created.
 		osc:          Oscilloscope driver; used to look up per-channel colors from its state.
 		label:        Label string forwarded to plot(). Overrides the auto-generated channel
-		              label for every waveform, so it's only useful with a single waveform.
+					  label for every waveform, so it's only useful with a single waveform.
 		separateaxes: If True, each waveform gets its own stacked subplot (one row per waveform)
-		              with a shared, synced X axis (panning/zooming one moves all of them)
-		              instead of being layered on one set of axes. Returns a list of Axes (one
-		              per waveform, same order as the input) instead of a single Axes.
+					  with a shared, synced X axis (panning/zooming one moves all of them)
+					  instead of being layered on one set of axes. Returns a list of Axes (one
+					  per waveform, same order as the input) instead of a single Axes.
 		**kwargs:     Forwarded to matplotlib plot() (color, marker, linestyle, alpha, etc.).
-		              Providing 'color' here overrides any channel color lookup.
+					  Providing 'color' here overrides any channel color lookup.
 
 	Returns:
 		A single matplotlib Axes (separateaxes=False, the default), or a list of Axes, one per
@@ -788,3 +788,46 @@ def plot_waveform(waveform, axis=None, fig=None, osc:Oscilloscope=None, label=No
 	axis.set_ylabel("Voltage (V)")
 	
 	return axis
+
+import math
+
+def div_volt_picker(ampl, cur_div_volt, n_div=8, f_min=1.3, f_max=1.6, steps=(1, 2, 5), lo=1e-3, hi=10.0):
+	"""
+	Pick a volts/div setting that avoids clipping while changing the scale
+	as rarely as possible.
+	
+	ampl         : expected signal amplitude, Vpp
+	cur_div_volt : current volts/div setting
+	n_div        : number of vertical divisions (8)
+	f_min, f_max     : allowed headroom band, where headroom = (div_volt * n_div) / ampl
+				   (f_min=1.3 means the full screen span is at least 30% larger than the signal)
+	steps        : mantissas of the scope's available settings (1-2-5 sequence)
+	lo, hi       : smallest / largest volts/div the scope supports
+
+	Returns the volts/div to use (== cur_div_volt if no change is needed).
+	"""
+	if ampl <= 0:
+		return cur_div_volt
+	
+	# Already inside the band: leave the relay alone.
+	headroom = cur_div_volt * n_div / ampl
+	if f_min <= headroom <= f_max:
+		return cur_div_volt
+	
+	# Build the list of settings the scope can actually take.
+	settings = []
+	decade = 10 ** math.floor(math.log10(lo))
+	while decade <= hi * 1.0001:
+		for s in steps:
+			v = s * decade
+			if lo * 0.9999 <= v <= hi * 1.0001:
+				settings.append(v)
+		decade *= 10
+	settings.sort()
+	
+	# Smallest setting that still gives at least `f_min` headroom.
+	needed = f_min * ampl / n_div
+	for v in settings:
+		if v >= needed * (1 - 1e-9):
+			return v
+	return settings[-1]  # signal too big for the scope; use the largest range

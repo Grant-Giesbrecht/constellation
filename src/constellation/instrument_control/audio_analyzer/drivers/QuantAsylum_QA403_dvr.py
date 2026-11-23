@@ -161,19 +161,23 @@ class QuantAsylumQA403(AudioAnalyzer):
 	def query_id(self) -> None:
 		''' Replaces the *IDN? check: identifies the analyzer through its control application, and
 		counts it offline unless the application reports the analyzer attached. The API reports no
-		model, so hardware is never verified. '''
+		model, so hardware is never verified.
 
-		server = self._query_json("GET /")
-		connection = self._query_json("GET /Status/Connection") if server is not None else None
+		Connectivity is decided from /Status/Connection alone. GET / is not part of that check: on
+		QA40x-rs it returns a small JSON object this uses for the identity string, but the official
+		application serves an HTML help page there instead, which is not a sign of being offline. '''
 
-		if server is None or str((connection or {}).get("Value", "")).lower() != "true":
-			if server is not None:
+		connection = self._query_json("GET /Status/Connection")
+
+		if connection is None or str(connection.get("Value", "")).lower() != "true":
+			if connection is not None:
 				self.error(f"The REST server at >{self.address}< is running, but reports no analyzer attached.")
 			self.id.idn_model = ""
 			self.online = False
 			self.debug(f"Connection state: >OFFLINE<")
 			return
 
+		server = self._query_json("GET /") or {}
 		version = self._query_json("GET /Status/Version") or {}
 		self.id.idn_model = f"{server.get('Value', 'QA40x REST API')}, firmware {version.get('Value', '?')}"
 		self.online = True

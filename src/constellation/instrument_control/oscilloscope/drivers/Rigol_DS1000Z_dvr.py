@@ -36,6 +36,17 @@ class RigolDS1000Z(Oscilloscope, MeasurementsMixin):
 	def __init__(self, address:str, log:plf.LogPile, relay:CommandRelay=None, max_channels:int=4, **kwargs):
 		super().__init__(address, log, relay=relay, expected_idn='RIGOL TECHNOLOGIES,DS10', max_channels=max_channels, num_div_horiz=12, num_div_vert=8, **kwargs)
 		
+		# get_waveform()'s full-memory reads pull the record in large chunked :WAV:DATA? binary
+		# blocks (see get_waveform()'s docstring). Confirmed against real hardware: over VXI-11
+		# (a "...::INSTR" resource) these chunked reads fail silently - rather than erroring, so a
+		# caller has no sign anything is wrong until it inspects the (wrong) data. A raw socket
+		# resource ("...::5555::SOCKET") does not have this problem, so refuse VXI-11 loudly here
+		# instead of connecting into a driver that will misbehave later.
+		if describe_resource(self.address).get("Protocol") == "VXI-11":
+			host = describe_resource(self.address).get("Host", "HOST")
+			self.error(f"RigolDS1000Z was given a VXI-11 resource (>{self.address}<), but this driver's full-memory waveform reads are known to fail silently over VXI-11 on real hardware. Use a raw socket resource instead: replace '::INSTR' with '::5555::SOCKET' (e.g. 'TCPIP0::{host}::5555::SOCKET').")
+			self.online = False
+		
 		# Table to translate mixin constants to SCPI measurement strings
 		self.meas_table = {MeasurementsMixin.MEAS_VMAX:'VMAX', MeasurementsMixin.MEAS_VMIN:'VMIN', MeasurementsMixin.MEAS_VAVG:'VAVG', MeasurementsMixin.MEAS_VPP:'VPP', MeasurementsMixin.MEAS_FREQ:'FREQ'}
 		
