@@ -1269,6 +1269,59 @@ for — raise it in drivers that can't support it rather than omitting the categ
 - [ ] Re-add the calls in `refresh_state()`/`apply_state()` and delete the two placeholder NOTEs.
 - [ ] Seed it in `SpectrumAnalyzer.init_dummy_state()` (currently empty — see the P3 follow-ups).
 
+### Make `send_manual_trigger()` return immediately in every driver; completion via `wait_ready()`
+
+Owner's direction (2026-12-02). Triggering and waiting should be separate steps: every driver's
+`send_manual_trigger()` (and the scope's `do_single_trigger()`) starts the acquisition and returns
+at once; a caller who needs the data finished calls a wait function afterwards. The wait function
+already exists as `Driver.wait_ready()` in `base.py` - but it is **not reliable across
+instruments**, so it needs fixing before drivers are changed to rely on it.
+
+*Current state of the triggers (static):*
+- Already return immediately: `SiglentSSA3000X`, `RohdeSchwarzFSE`, the three DMM drivers
+  (Keysight34400, Keithley2700, SiglentSDM3000X), `RigolDS1000Z/E.do_single_trigger`.
+- **`KeysightN9030B.send_manual_trigger()` blocks** (`*OPC?` in `long_operation()`) - added
+  2026-12-02 as a stopgap because nothing else waited for the sweep. It has a `wait=True`
+  parameter that no other driver has. Flip the default to `False` (or drop it) once `wait_ready()`
+  is trustworthy, and the driver's trace read can then rely on the caller having waited.
+- **`QuantAsylumQA403.send_manual_trigger()` blocks** (`POST /Acquisition` takes ~9 s inside
+  `long_operation()`) - the REST call *is* the acquisition, so there is nothing to return early
+  from. See the design question below.
+
+*Why `wait_ready()` can't be trusted yet:*
+- [ ] It sends `*OPC` then polls `*ESR?` until the value is non-zero, which tests **any** ESR bit,
+      not bit 0 (OPC). A stale error bit (a command error from earlier) ends the wait immediately
+      and reports success. `*ESR?` is also read-to-clear, so the poll itself eats the bits.
+- [ ] Its docstring requires a `*CLS` to have been sent first, but nothing enforces it.
+      `send_trigger_and_read()` in the DMM category does send one via `send_manual_trigger(send_cls=True)`;
+      any other caller gets the stale-bit behaviour above.
+- [ ] Its first `*ESR?` read happens before the loop's own read, so a fast instrument can be
+      missed or double-consumed; the loop also reads, sleeps, *then* checks the timeout.
+- [ ] Every poll is an ordinary 3 s-timeout query. Fine for polling, but the simpler and race-free
+      alternative - a single `*OPC?` inside `long_operation()` - blocks until done with no polling.
+      Decide which one `wait_ready()` should be (polling gives a `timeout_s` and keeps the link
+      responsive; `*OPC?` is simpler but a sweep longer than the relay's long timeout reads as a
+      lost instrument).
+- [ ] It does `int(self.query("*ESR?"))`, which raises `ValueError` in dummy mode (query returns
+      `""`). Should return immediately/True when `self.dummy`.
+- [ ] Not every instrument implements `*OPC`/`*ESR?` faithfully - some set OPC when the command
+      is *parsed*, not when the sweep finishes. This is the "only works on half the instruments"
+      part and needs a per-driver check (which is also hardware-verification territory; see P18).
+- [ ] Tests: none exist for `wait_ready()`. Add canned-relay tests for stale-bit, timeout, and dummy.
+
+*Design questions:*
+- [ ] Name/location: keep `wait_ready()` or add a category-level `wait_finish()`? Per-category
+      override seems right - "finished" means different things (sweep done, acquisition stopped,
+      measurement ready) and is not always expressible as `*OPC`.
+- [ ] Non-SCPI instruments (QA403): `wait_ready()` errors out for `is_scpi=False`. Either the
+      QA403's trigger stays blocking and its `wait_finish()` is a no-op, or its REST call moves to
+      a background thread. Pick one before changing the category contract.
+- [ ] The category `send_manual_trigger` signatures differ (`send_cls` on SA/DMM, none on the
+      Siglent SSA and QA403). Normalise while touching them.
+- [ ] Callers that assumed a blocking trigger need updating: `DigitalMultimeter.send_trigger_and_read()`
+      (already calls `wait_ready()`), any example scripts, and the trace-read methods that read
+      right after a trigger.
+
 ## Priority 15 — planned: split niche-dependency drivers into separate repos
 
 **Owner's stated direction (2026-08-20), not yet scheduled.** `constellation-core` should carry
