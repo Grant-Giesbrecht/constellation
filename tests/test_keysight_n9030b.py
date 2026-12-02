@@ -107,3 +107,17 @@ def test_ascii_trace_read():
 
 def test_trace_out_of_range_returns_none():
 	assert make_canned().get_trace_data(7) is None
+
+def test_manual_trigger_waits_for_sweep_completion():
+	""" INIT:IMM returns immediately; without *OPC? a following trace read can see a sweep in progress. """
+	sa = make_canned()
+	sa.send_manual_trigger()
+	assert sa.relay.sent[-2:] == [":INIT:IMM", "*OPC?"]
+
+def test_manual_trigger_wait_can_be_disabled():
+	sa = make_canned()
+	sa.send_manual_trigger(send_cls=False, wait=False)
+	assert sa.relay.sent[-1] == ":INIT:IMM" and "*OPC?" not in sa.relay.sent
+
+def test_manual_trigger_in_dummy_mode_does_not_error():
+	KeysightN9030B("DUMMY", make_log(), dummy=True).send_manual_trigger()

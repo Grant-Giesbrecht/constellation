@@ -61,10 +61,23 @@ class KeysightN9030B(SpectrumAnalyzer):
 	def get_continuous_trigger(self):
 		return str_to_bool(self.query(":INIT:CONT?"))
 
-	def send_manual_trigger(self, send_cls:bool=True):
+	def send_manual_trigger(self, send_cls:bool=True, wait:bool=True):
+		''' Starts a sweep.
+		
+		Args:
+			send_cls (bool): Send *CLS first.
+			wait (bool): Block until the sweep has finished (`*OPC?`), so a trace read straight
+				afterwards sees the finished sweep rather than the previous one or a half-drawn
+				one. A sweep can take many seconds (narrow RBW, wide span, averaging), so this
+				uses the relay's long timeout instead of the 3 s one ordinary commands get.
+				Pass False to return immediately and synchronize yourself.
+		'''
 		if send_cls:
 			self.write("*CLS")
 		self.write(":INIT:IMM")
+		if wait:
+			with self.long_operation():
+				self.query("*OPC?")
 
 	@superreturn
 	def set_ref_level(self, ref_dBm:float):
