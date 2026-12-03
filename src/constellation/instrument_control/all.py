@@ -35,4 +35,5 @@ from constellation.instrument_control.audio_analyzer.audio_analyzer_ctg import *
 from constellation.instrument_control.audio_analyzer.drivers.QuantAsylum_QA403_dvr import *
 
 from constellation.instrument_control.temperature_controller.thermometer_ctg import *
+from constellation.instrument_control.temperature_controller.thermometer_gui import *
 from constellation.instrument_control.temperature_controller.drivers.LakeShore_218_dvr import *
