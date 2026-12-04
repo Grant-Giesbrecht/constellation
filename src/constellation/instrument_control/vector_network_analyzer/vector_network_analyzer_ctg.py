@@ -143,6 +143,24 @@ class BasicVectorNetworkAnalyzerCtg(Driver):
 		if self.dummy:
 			self.init_dummy_state()
 	
+	def modify_state(self, query_func:callable, params:tuple, value, indices:tuple=None, fragment:str=None):
+		''' Creates the channel state object on first use, then defers to Driver.modify_state().
+
+		Channel state is built lazily (see BasicVectorNetworkAnalyzerState), and nothing
+		guarantees refresh_channels_and_traces() ran before the first get_*/set_* on a real
+		instrument. Without this, `get_freq_start(1)` read the value fine and then failed to
+		store it with "channels index 1 is not populated". A channel the caller addresses
+		directly is by definition one they expect to exist, so it is created on demand.
+		Indices outside the instrument's channel range are left alone to fail as before. '''
+
+		if params and params[0] == self.CHANNELS and indices and indices[0] is not None:
+			ch = indices[0]
+			in_range = self.first_channel <= ch < self.first_channel + self.max_channels
+			if in_range and not self.state.channels.idx_is_populated(ch):
+				self.state.channels[ch] = VNAChannelState(log=self.log)
+
+		return super().modify_state(query_func, params, value, indices=indices, fragment=fragment)
+
 	def init_dummy_state(self) -> None:
 		''' Seeds a plausible starting state so dummy mode has something to read back.
 		
