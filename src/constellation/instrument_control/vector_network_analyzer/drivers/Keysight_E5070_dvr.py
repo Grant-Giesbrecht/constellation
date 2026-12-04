@@ -1,10 +1,11 @@
-''' Driver for the Agilent / Keysight E5000-series ENA network analyzers.
+''' Driver for the Agilent / Keysight E5070B / E5071B ENA network analyzers (and the E5071C).
 
-Written against the E5071C (2 or 4 port, 9 kHz - 20 GHz). The E5070B, E5071B and E5072A share
-its SCPI command set and are expected to work, but only the E5071C was used as the reference. The
-E5061B/E5063A are a different, smaller ENA line and are NOT covered.
+The SCPI used here follows the "E5070B/E5071B commands" chapter of the programming manual. The
+E5071C is not named in that manual but is the same command family, and is the model this driver
+is being tested on. Other ENAs (E5072A, and the E5061B/E5063A line) are NOT covered; the E5072A
+may well work but nothing here was checked against it.
 
-	E5071C Programmer's Guide / SCPI Command Reference (Keysight part no. E5071-90xxx).
+	E5070B/E5071B Programmer's Guide / SCPI Command Reference (chapter 14).
 
 Where this differs from the R&S ZVA driver it was started from:
 
@@ -75,14 +76,14 @@ TDR_WINDOW_BETA = {TDRMixin.WINDOW_MINIMUM: 0.0, TDRMixin.WINDOW_NORMAL: 6.0, TD
 # What the formatted trace means, for the y_units of get_tdr_data()
 TDR_FORMAT_UNITS = {"MLOG": "dB", "MLIN": "unitless", "REAL": "unitless", "IMAG": "unitless", "SWR": "unitless", "PHAS": "deg"}
 
-class KeysightE5000(BasicVectorNetworkAnalyzerCtg, TDRMixin):
+class KeysightE5070(BasicVectorNetworkAnalyzerCtg, TDRMixin):
 
 	MAX_CHANNELS = 9
 	MAX_TRACES_PER_CHANNEL = 9
 
 	def __init__(self, address:str, log:plf.LogPile, relay:CommandRelay=None, expected_idn:str="E507", **kwargs):
 		''' Args:
-			expected_idn (str): Default "E507" matches the E5070B/E5071B/E5071C/E5072A. It is the
+			expected_idn (str): Default "E507" matches the E5070B/E5071B/E5071C (and would also let an E5072A through). It is the
 				model prefix and not the vendor because the same instrument answers "Agilent
 				Technologies,E5071C,..." or "Keysight Technologies,E5071C,..." depending on its
 				firmware vintage. Pass your exact model for a stricter check.

@@ -1,11 +1,11 @@
-# Keysight E5000 driver and TDR mixin: confidence notes
+# Keysight E5070B/E5071B/C driver and TDR mixin: confidence notes
 
 *Written 2026-10-01 by the assistant that wrote the code. Nothing here has been run against an
 instrument.*
 
-Every SCPI string in `Keysight_E5000_dvr.py` comes from memory of the E5071C Programmer's Guide,
+Every SCPI string in `Keysight_E5070_dvr.py` comes from memory of the E5071C Programmer's Guide,
 not from the manual open in front of me and not from hardware. The tests in
-`tests/test_keysight_e5000.py` use a canned relay, so they show the driver sends the commands
+`tests/test_keysight_e5070.py` use a canned relay, so they show the driver sends the commands
 *I intended* and parses the replies *I expected*. They say nothing about whether those commands
 and replies are right. This is the "unverified" state in `docs/hardware_verification.md`, and
 the driver is deliberately not in `TRACKED_DRIVERS` and has no `verification.yaml`.
@@ -21,7 +21,7 @@ Confidence is my own estimate of "this works unchanged on a real E5071C":
 | Area | Confidence | Notes |
 |---|---|---|
 | Frequency start/stop, point count, IFBW, source power, RF on/off, cal on/off (`SENS<ch>:FREQ:STAR`, `:STOP`, `SENS<ch>:SWE:POIN`, `SENS<ch>:BAND`, `SOUR<ch>:POW`, `OUTP`, `SENS<ch>:CORR:STAT`) | High | Plain commands. Replies come back like `+1.0E+6` and `+201`, which the parsers accept. |
-| `*IDN?` match on `"E507"` | Medium | Assumes the model number appears in the IDN string, which it does on the E5071C. The E5070B, E5071B and E5072A are *assumed* to behave the same; only the E5071C was the reference. |
+| `*IDN?` match on `"E507"` | Medium | Assumes the model number appears in the IDN string, which it does on the E5071C. The E5070B and E5071B are *assumed* to behave the same; only the E5071C was the reference. |
 | Trace definition and readback (`CALC<ch>:PAR:COUN`, `CALC<ch>:PAR<n>:DEF`, `:SEL`) | Medium-high | The numbered-trace model (as opposed to named traces) is something I'm confident of. Whether `PAR:COUN` accepts 1 as a minimum and 9 as a maximum is from memory. |
 | Trace format readback (`CALC<ch>:SEL:FORM?`) and the format token table | Medium-high | Tokens `MLOG PHAS SMIT POL SWR MLIN REAL IMAG UPH` are standard. `SADM` for the admittance Smith chart is from memory. |
 | Trace data (`CALC<ch>:SEL:DATA:SDAT?`, `FORM:DATA REAL`) | Medium | The command and the real/imaginary pair layout are right as far as I remember. |
@@ -42,7 +42,7 @@ Confidence is my own estimate of "this works unchanged on a real E5071C":
 | Single "edge time" setting (step rise time or impulse width) | Medium | Hides a real distinction between two instrument settings. Reasonable for a first driver; another instrument might not fit. |
 | Dummy-mode TDR data | n/a | Invented data. It follows the configured span, point count and edge time but models nothing real. |
 
-## TDR mixin: E5000 driver side (all of it needs Option 010)
+## TDR mixin: E5070 driver side (all of it needs Option 010)
 
 | Area | Confidence | Notes |
 |---|---|---|

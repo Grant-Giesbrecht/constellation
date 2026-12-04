@@ -4,7 +4,7 @@ is connected to port 1. Swap the address for your instrument, or pass dummy=True
 
 from constellation.all import *
 
-vna = KeysightE5000("TCPIP0::192.168.1.50::INSTR", log)
+vna = KeysightE5070("TCPIP0::192.168.1.50::INSTR", log)
 print("TDR option reported:", vna.has_tdr_option())
 
 vna.refresh_channels_and_traces()

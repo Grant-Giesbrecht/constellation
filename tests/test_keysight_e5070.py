@@ -7,7 +7,7 @@ import pytest
 import pylogfile.base as plf
 
 from constellation.relay import CommandRelay
-from constellation.all import KeysightE5000, VNAChannelState, BasicVectorNetworkAnalyzerCtg as Ctg
+from constellation.all import KeysightE5070, VNAChannelState, BasicVectorNetworkAnalyzerCtg as Ctg
 
 def make_log():
 	log = plf.LogPile()
@@ -41,7 +41,7 @@ class _CannedRelay(CommandRelay):
 		return True, list(self.binary.get(cmd, []))
 
 def make_canned(table=None, binary=None):
-	vna = KeysightE5000("canned", make_log(), relay=_CannedRelay(table, binary))
+	vna = KeysightE5070("canned", make_log(), relay=_CannedRelay(table, binary))
 	vna.online = True
 	return vna
 
@@ -72,7 +72,7 @@ def test_every_vna_driver_has_one_get_rf_power():
 	assert src.count("def get_rf_power") == 1
 
 def test_constructs_and_reads_in_dummy():
-	vna = KeysightE5000("DUMMY", make_log(), dummy=True)
+	vna = KeysightE5070("DUMMY", make_log(), dummy=True)
 	assert vna.get_freq_start() == pytest.approx(1e9)
 	assert vna.get_rf_enable() is True
 	data = vna.get_trace_data(vna.state.traces[vna.first_trace].id_str)
@@ -110,6 +110,24 @@ def test_refresh_discovers_channels_traces_formats():
 	assert traces[0].format == Ctg.FORM_LOG_MAG
 	assert traces[2].format == Ctg.FORM_OTHER # group delay has no category constant
 	assert vna.state.get(["channels", "freq_start"], indices=[1]) == pytest.approx(1e6)
+
+def test_refresh_reads_channels_from_the_window_layout_without_probing():
+	vna = make_canned({**TWO_CHANNELS, "DISP:SPL?": "D12"})
+	vna.refresh_channels_and_traces()
+	
+	assert [i for i, _ in vna.state.channels.populated_items()] == [1, 2]
+	# An absent channel times out on the real instrument, so it must never be asked about.
+	assert not any(c.startswith("CALC3:") for c in vna.relay.sent)
+
+def test_channel_numbers_from_layout_names():
+	vna = make_canned()
+	for layout, last in (("D1", 1), ("D12_34", 4), ('"D123_456_789"', 9), ("D1234__9ABC", 9)):
+		vna.relay.table["DISP:SPL?"] = layout
+		chans, from_layout = vna._channel_numbers()
+		assert from_layout and chans[-1] == last
+	
+	vna.relay.table["DISP:SPL?"] = "garbage"
+	assert vna._channel_numbers()[1] is False # falls back to probing
 
 def test_add_trace_defines_the_next_trace_number():
 	vna = make_canned(TWO_CHANNELS)
@@ -183,11 +201,11 @@ def tdr_vna(table=None, binary=None):
 	return vna
 
 def test_mixin_is_discovered_and_gets_a_state_fragment():
-	vna = KeysightE5000("DUMMY", make_log(), dummy=True)
+	vna = KeysightE5070("DUMMY", make_log(), dummy=True)
 	assert "tdr" in vna.state.state_fragments
 
 def test_dummy_tdr_settings_round_trip():
-	vna = KeysightE5000("DUMMY", make_log(), dummy=True)
+	vna = KeysightE5070("DUMMY", make_log(), dummy=True)
 	name = vna.state.traces[vna.first_trace].id_str
 	
 	assert vna.get_tdr_enable(name) is False
@@ -206,7 +224,7 @@ def test_dummy_tdr_settings_round_trip():
 	assert vna.get_tdr_edge_time(name) == pytest.approx(50e-12)
 
 def test_dummy_tdr_data_follows_the_configured_span_and_has_structure():
-	vna = KeysightE5000("DUMMY", make_log(), dummy=True)
+	vna = KeysightE5070("DUMMY", make_log(), dummy=True)
 	name = vna.state.traces[vna.first_trace].id_str
 	vna.set_tdr_time_start(0.0, name)
 	vna.set_tdr_time_stop(20e-9, name)
@@ -220,7 +238,7 @@ def test_dummy_tdr_data_follows_the_configured_span_and_has_structure():
 	assert data["y"][-1] == pytest.approx(1.0, abs=1e-3)   # open circuit at the end
 
 def test_tdr_on_unknown_trace_is_refused_and_creates_no_state():
-	vna = KeysightE5000("DUMMY", make_log(), dummy=True)
+	vna = KeysightE5070("DUMMY", make_log(), dummy=True)
 	vna.set_tdr_enable(True, "nope")
 	assert vna.get_tdr_enable("nope") is None
 	assert vna.get_tdr_data("nope") is None
