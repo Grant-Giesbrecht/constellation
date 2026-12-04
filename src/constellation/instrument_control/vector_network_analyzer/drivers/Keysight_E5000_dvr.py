@@ -152,14 +152,37 @@ class KeysightE5000(BasicVectorNetworkAnalyzerCtg, TDRMixin):
 			return None
 		return self._trace_addr[trace_name]
 
-	def refresh_channels_and_traces(self):
-		''' Rebuilds channel and trace state from the instrument. Channels can be
-		non-consecutive, so Ch1 and Ch3 could exist without Ch2.
+	def _channel_numbers(self):
+		''' Returns (channel numbers, from_layout). On this family a channel is a display window, so
+		the window layout from `DISP:SPL?` (e.g. "D12_34") names every channel that exists: the
+		highest channel number is the highest digit/letter in it (1-9, then A=10 ... G=16; manual
+		p.465-467). One fast query, versus a ~4 s timeout per absent channel when probing.
 
-		A channel is taken to exist if `CALC<ch>:PAR:COUN?` answers with a positive count. This is
-		UNVERIFIED: if the instrument instead answers an absent channel with a count of zero or
-		an error, both read as "absent" here, but an error may also leave an entry in the
-		instrument's error queue.
+		If the reply can't be understood, falls back to every possible channel with
+		from_layout=False, and the caller probes them (stopping at the first absent one). '''
+
+		layout = self.query("DISP:SPL?")
+		try:
+			layout = layout.strip().strip('"').upper()
+			if not layout.startswith("D"):
+				raise ValueError(layout)
+			tokens = [c for c in layout[1:] if c != "_"]
+			last = max("123456789ABCDEFG".index(c) + 1 for c in tokens)
+		except (ValueError, AttributeError):
+			self.warning(f"Could not interpret window layout >{layout}<; probing channels one by one.")
+			return list(range(self.first_channel, self.first_channel + self.max_channels)), False
+
+		last = min(last, self.max_channels)
+		return list(range(self.first_channel, self.first_channel + last)), True
+
+	def refresh_channels_and_traces(self):
+		''' Rebuilds channel and trace state from the instrument.
+
+		The channels that exist come from the window layout (`DISP:SPL?`, see _channel_numbers()),
+		and each one's trace count from `CALC<ch>:PAR:COUN?`. If the layout can't be read, falls
+		back to probing `CALC<ch>:PAR:COUN?` for every channel, which this family answers with a
+		timeout (not 0) for an absent channel; channels are numbered consecutively from 1, so the
+		first failure ends the search.
 		'''
 
 		self.state.channels.clear()
@@ -169,12 +192,17 @@ class KeysightE5000(BasicVectorNetworkAnalyzerCtg, TDRMixin):
 		known_names = {addr: name for name, addr in self._trace_addr.items()}
 		self._trace_addr = {}
 
-		for ch in range(self.first_channel, self.first_channel + self.max_channels):
+		channels, from_layout = self._channel_numbers()
+
+		for ch in channels:
 
 			count = self._parse_int(self.query(f"CALC{ch}:PAR:COUN?"))
 			self.lowdebug(f"Read channel #{ch} trace count:{count}")
 			if not count:
-				continue
+				if from_layout:
+					self.warning(f"Channel {ch} is in the window layout but reported no traces.")
+					continue
+				break
 
 			self.state.channels[ch] = VNAChannelState(log=self.log)
 			self.state.channels[ch].enabled = True
@@ -203,6 +231,9 @@ class KeysightE5000(BasicVectorNetworkAnalyzerCtg, TDRMixin):
 			self.get_num_points(ch)
 			self.get_power(ch)
 			self.get_cal_enabled(ch)
+
+		# A fallback probe of an absent channel leaves an error in the instrument queue.
+		self.write("*CLS")
 
 	@superreturn
 	def set_freq_start(self, f_Hz:float, channel:int=1):
