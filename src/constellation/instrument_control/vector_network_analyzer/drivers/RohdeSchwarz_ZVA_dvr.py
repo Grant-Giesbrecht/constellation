@@ -7,30 +7,30 @@ from constellation.base import *
 from constellation.instrument_control.vector_network_analyzer.vector_network_analyzer_ctg import *
 import array
 
-class RohdeSchwarzZVA(BasicVectorNetworkAnalyzerCtg):
+class RohdeSchwarzZVA(VectorNetworkAnalyzerCtg):
 	
 	def __init__(self, address:str, log:plf.LogPile, relay:CommandRelay=None, **kwargs):
 		super().__init__(address, log, relay=relay, expected_idn="Rohde&Schwarz,ZVA", **kwargs)
 		
-		# This translates the string measurement codes defined the the BasicVectorNetworkAnalyzerCtg class
+		# This translates the string measurement codes defined the the VectorNetworkAnalyzerCtg class
 		# to strings that are understood by the specific instrument model (the ZVA).
 		self.measurement_codes = {}
-		self.measurement_codes[BasicVectorNetworkAnalyzerCtg.MEAS_S11] = "S11"
-		self.measurement_codes[BasicVectorNetworkAnalyzerCtg.MEAS_S12] = "S12"
-		self.measurement_codes[BasicVectorNetworkAnalyzerCtg.MEAS_S21] = "S21"
-		self.measurement_codes[BasicVectorNetworkAnalyzerCtg.MEAS_S22] = "S22"
+		self.measurement_codes[VectorNetworkAnalyzerCtg.MEAS_S11] = "S11"
+		self.measurement_codes[VectorNetworkAnalyzerCtg.MEAS_S12] = "S12"
+		self.measurement_codes[VectorNetworkAnalyzerCtg.MEAS_S21] = "S21"
+		self.measurement_codes[VectorNetworkAnalyzerCtg.MEAS_S22] = "S22"
 		
 		self.format_table = {}
-		self.format_table[BasicVectorNetworkAnalyzerCtg.FORM_LOG_MAG] = "MLOG"
-		self.format_table[BasicVectorNetworkAnalyzerCtg.FORM_PHASE] = "PHAS"
-		self.format_table[BasicVectorNetworkAnalyzerCtg.FORM_SMITH] = "SMIT"
-		self.format_table[BasicVectorNetworkAnalyzerCtg.FORM_POLAR] = "POL"
-		self.format_table[BasicVectorNetworkAnalyzerCtg.FORM_SWR] = "SWR"
-		self.format_table[BasicVectorNetworkAnalyzerCtg.FORM_LIN_MAG] = "MLIN"
-		self.format_table[BasicVectorNetworkAnalyzerCtg.FORM_REAL] = "REAL"
-		self.format_table[BasicVectorNetworkAnalyzerCtg.FORM_IMAG] = "IMAG"
-		self.format_table[BasicVectorNetworkAnalyzerCtg.FORM_SMITH_INV] = "ISM"
-		self.format_table[BasicVectorNetworkAnalyzerCtg.FORM_PHASE_UW] = "UPH"
+		self.format_table[VectorNetworkAnalyzerCtg.FORM_LOG_MAG] = "MLOG"
+		self.format_table[VectorNetworkAnalyzerCtg.FORM_PHASE] = "PHAS"
+		self.format_table[VectorNetworkAnalyzerCtg.FORM_SMITH] = "SMIT"
+		self.format_table[VectorNetworkAnalyzerCtg.FORM_POLAR] = "POL"
+		self.format_table[VectorNetworkAnalyzerCtg.FORM_SWR] = "SWR"
+		self.format_table[VectorNetworkAnalyzerCtg.FORM_LIN_MAG] = "MLIN"
+		self.format_table[VectorNetworkAnalyzerCtg.FORM_REAL] = "REAL"
+		self.format_table[VectorNetworkAnalyzerCtg.FORM_IMAG] = "IMAG"
+		self.format_table[VectorNetworkAnalyzerCtg.FORM_SMITH_INV] = "ISM"
+		self.format_table[VectorNetworkAnalyzerCtg.FORM_PHASE_UW] = "UPH"
 	
 	def _get_trace_idx(self, trace_name:str) -> int:
 		''' Returns the index for the requested trace. Returns NOne if not found.
@@ -63,7 +63,7 @@ class RohdeSchwarzZVA(BasicVectorNetworkAnalyzerCtg):
 		to a format string understood by the VNA.
 		
 		Args:
-			format (str): Accepts a format constant such as BasicVectorNetworkAnalyzerCtg.FORM_LOG_MAG
+			format (str): Accepts a format constant such as VectorNetworkAnalyzerCtg.FORM_LOG_MAG
 				and returns the equivalent format code understood by the hardware.
 		
 		Returns:
@@ -86,7 +86,7 @@ class RohdeSchwarzZVA(BasicVectorNetworkAnalyzerCtg):
 			code (str): Format code as understood/provided by the hardware. 
 		
 		Returns:
-			str: Format constant as understood by the class, such as BasicVectorNetworkAnalyzerCtg.FORM_LOG_MAG.
+			str: Format constant as understood by the class, such as VectorNetworkAnalyzerCtg.FORM_LOG_MAG.
 		'''
 		
 		# Stip line endings off code
@@ -101,11 +101,11 @@ class RohdeSchwarzZVA(BasicVectorNetworkAnalyzerCtg):
 			print(f"self.format_table:")
 			print(self.format_table)
 			
-			lm = self.format_table[BasicVectorNetworkAnalyzerCtg.FORM_LOG_MAG]
+			lm = self.format_table[VectorNetworkAnalyzerCtg.FORM_LOG_MAG]
 			print(f"Code = {_code}, likely match = {lm}")
 			
 			self.debug(f"Format code >{_code}< not found in format_table, setting to >:qFORM_OTHER<.")
-			return BasicVectorNetworkAnalyzerCtg.FORM_OTHER
+			return VectorNetworkAnalyzerCtg.FORM_OTHER
 		elif len(matching_keys) > 1:
 			self.warning(f"Multiple matches found for format code >{_code}<. Matching keys: >{matching_keys}<. Selecting first match.")
 		
@@ -117,7 +117,7 @@ class RohdeSchwarzZVA(BasicVectorNetworkAnalyzerCtg):
 		to a format string understood by the VNA.
 		
 		Args:
-			format (str): Accepts a format constant such as BasicVectorNetworkAnalyzerCtg.FORM_LOG_MAG
+			format (str): Accepts a format constant such as VectorNetworkAnalyzerCtg.FORM_LOG_MAG
 				and returns the equivalent format code understood by the hardware.
 		
 		Returns:
@@ -140,7 +140,7 @@ class RohdeSchwarzZVA(BasicVectorNetworkAnalyzerCtg):
 			code (str): Format code as understood/provided by the hardware. 
 		
 		Returns:
-			str: Format constant as understood by the class, such as BasicVectorNetworkAnalyzerCtg.FORM_LOG_MAG.
+			str: Format constant as understood by the class, such as VectorNetworkAnalyzerCtg.FORM_LOG_MAG.
 		'''
 		
 		# Find all keys that map to the given value
@@ -149,7 +149,7 @@ class RohdeSchwarzZVA(BasicVectorNetworkAnalyzerCtg):
 		# Check for errors
 		if not matching_keys:
 			self.debug(f"Measurement code >{code}< not found in measurement_codes, setting to >:qMEAS_S11<.")
-			return BasicVectorNetworkAnalyzerCtg.MEAS_S11
+			return VectorNetworkAnalyzerCtg.MEAS_S11
 		elif len(matching_keys) > 1:
 			self.warning(f"Multiple matches found for meas. code >{code}<. Matching keys: >{matching_keys}<. Selecting first match.")
 		
@@ -222,7 +222,10 @@ class RohdeSchwarzZVA(BasicVectorNetworkAnalyzerCtg):
 			self.get_freq_end(ch)
 			self.get_res_bandwidth(ch)
 			self.get_num_points(ch)
-			self.get_power(ch)
+			self.get_rf_power(ch)
+			self.get_couple_port_power(ch)
+			for port in self._ports():
+				self.get_rf_power(ch, port)
 			self.get_cal_enabled(ch)
 	
 	@superreturn
@@ -250,15 +253,6 @@ class RohdeSchwarzZVA(BasicVectorNetworkAnalyzerCtg):
 	@superreturn
 	def get_freq_end(self, channel:int=1):
 		return float(self.query(f"SENS{channel}:FREQ:STOP?"))
-	
-	@superreturn
-	def set_power(self, p_dBm:float, channel:int=1, port:int=1):
-		self.write(f"SOUR{channel}:POW{port}:LEV:IMM:AMPL {p_dBm}")
-	
-	@superreturn
-	def get_power(self, channel:int=1, port:int=1):
-		return float(self.query(f"SOUR{channel}:POW{port}:LEV:IMM:AMPL?"))
-		# TODO: How to handle ports?
 	
 	@superreturn
 	def set_num_points(self, points:int, channel:int=1):
@@ -293,12 +287,77 @@ class RohdeSchwarzZVA(BasicVectorNetworkAnalyzerCtg):
 		return str_to_bool(self.query(f"OUTP:STAT?"))
 	
 	@superreturn
-	def set_rf_power(self, power_dBm:float, channel:int=1):
-		self.write(f"SOUR{channel}:POW {power_dBm}")
+	def get_num_ports(self):
+		return self._parse_int(self.query("INST:PORT:COUN?"))
+	
+	# The ZVA has no "couple ports" switch. It has ONE channel power that applies to every port
+	# (SOUR<ch>:POW) and, per port, an offset from it (SOUR<ch>:POW<port>:OFFS <dB>, CPAD) or a
+	# replacement for it (<dBm>, ONLY), manual p.1005-1008. So:
+	#   coupled   = no port has an override (every port is `0, CPAD`)
+	#   decoupled = ports are pinned to absolute levels with ONLY
+	
+	def _port_offset(self, channel:int, port:int):
+		''' (value, mode) of a port's override, mode being "ONLY" or "CPAD". UNVERIFIED: the
+		manual documents the command but not the reply format of the query, so this accepts
+		"6,ONLY", "6", or a bare number, and returns None if it can't make sense of the reply. '''
+		
+		reply = self.query(f"SOUR{channel}:POW{port}:OFFS?")
+		try:
+			parts = [p.strip().strip('"') for p in reply.split(",")]
+			mode = parts[1].upper() if len(parts) > 1 else "CPAD"
+			return float(parts[0]), ("ONLY" if mode.startswith("ONLY") else "CPAD")
+		except (ValueError, AttributeError, IndexError):
+			self.warning(f"Could not interpret port {port} power-offset reply >{reply}<.")
+			return None
+	
+	def _ports(self):
+		return range(1, (self.get_num_ports() or 0) + 1)
 	
 	@superreturn
-	def get_rf_power(self, channel:int=1):
-		return float(self.query(f"SOUR{channel}:POW?"))
+	def set_rf_power(self, power_dBm:float, channel:int=1, port:int=None):
+		if port is None:
+			# Global: clear every port's override so the channel power reaches all of them
+			for p in self._ports():
+				self.write(f"SOUR{channel}:POW{p}:OFFS 0, CPAD")
+			self.write(f"SOUR{channel}:POW {power_dBm}")
+		else:
+			# Absolute level for this port alone; the others are untouched
+			self.write(f"SOUR{channel}:POW{port}:OFFS {power_dBm}, ONLY")
+	
+	@superreturn
+	def get_rf_power(self, channel:int=1, port:int=None):
+		channel_power = float(self.query(f"SOUR{channel}:POW?"))
+		if port is None:
+			return channel_power
+		
+		override = self._port_offset(channel, port)
+		if override is None:
+			return None
+		value, mode = override
+		return value if mode == "ONLY" else channel_power + value
+	
+	@superreturn
+	def set_couple_port_power(self, couple:bool, channel:int=1):
+		if couple:
+			for p in self._ports():
+				self.write(f"SOUR{channel}:POW{p}:OFFS 0, CPAD")
+		else:
+			# Pin every port at the level it has now, so decoupling changes nothing audible
+			level = float(self.query(f"SOUR{channel}:POW?"))
+			for p in self._ports():
+				current = self.get_rf_power(channel, p)
+				self.write(f"SOUR{channel}:POW{p}:OFFS {level if current is None else current}, ONLY")
+	
+	@superreturn
+	def get_couple_port_power(self, channel:int=1):
+		for p in self._ports():
+			override = self._port_offset(channel, p)
+			if override is None:
+				return None
+			value, mode = override
+			if mode == "ONLY" or abs(value) > 1e-9:
+				return False
+		return True
 	
 	def clear_traces(self):
 		self.write(f"CALC:PAR:DEL:ALL")

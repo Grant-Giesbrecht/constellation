@@ -24,10 +24,10 @@ from PyQt6.QtGui import QDoubleValidator, QIntValidator
 
 # Display name for each measurement constant, used in plot legends.
 MEASUREMENT_LABELS = {
-	BasicVectorNetworkAnalyzerCtg.MEAS_S11: "S11",
-	BasicVectorNetworkAnalyzerCtg.MEAS_S21: "S21",
-	BasicVectorNetworkAnalyzerCtg.MEAS_S12: "S12",
-	BasicVectorNetworkAnalyzerCtg.MEAS_S22: "S22",
+	VectorNetworkAnalyzerCtg.MEAS_S11: "S11",
+	VectorNetworkAnalyzerCtg.MEAS_S21: "S21",
+	VectorNetworkAnalyzerCtg.MEAS_S12: "S12",
+	VectorNetworkAnalyzerCtg.MEAS_S22: "S22",
 }
 
 def sparam_to_db(y) -> np.ndarray:
@@ -39,7 +39,7 @@ def sparam_to_db(y) -> np.ndarray:
 def sparam_to_phase_deg(y) -> np.ndarray:
 	return np.angle(np.asarray(y, dtype=complex), deg=True)
 
-@register_gui(BasicVectorNetworkAnalyzerCtg)
+@register_gui(VectorNetworkAnalyzerCtg)
 class VectorNetworkAnalyzerWidget(InstrumentWidget):
 	''' One box per channel (sweep range, points, IF bandwidth, power, calibration), an RF/measure
 	box set apart, and a magnitude + phase plot of the traces captured by "Measure Traces". '''
@@ -49,6 +49,7 @@ class VectorNetworkAnalyzerWidget(InstrumentWidget):
 
 		self.channel_controls = {}  # channel_num -> dict of Parameter* controls
 		self._channel_panels = {}   # channel_num -> CollapsiblePanel, in channel order
+		self._channel_layouts = {}  # channel_num -> (grid layout, first free row), for per-port boxes
 		self._trace_labels = {}     # trace name -> legend label, from the latest state
 		self._data_cache = {}       # trace name -> last captured {"x": ..., "y": ...}
 
@@ -115,6 +116,7 @@ class VectorNetworkAnalyzerWidget(InstrumentWidget):
 	def on_state_changed(self, state):
 
 		self._build_channels(state)
+		self._build_ports(state)
 		self._update_traces(state)
 
 	def _build_channels(self, state):
@@ -151,28 +153,59 @@ class VectorNetworkAnalyzerWidget(InstrumentWidget):
 				validator=QDoubleValidator(), unit="Hz", abs_tolerance=1.0, prefixes=("", "k"))
 			power = ParameterBox(
 				self.bridge, "Power", get=(lambda s, ch=ch: s.channels[ch].power),
-				set_method="set_power", set_args=(lambda v, ch=ch: (v, ch)), get_args=(ch,),
+				set_method="set_rf_power", set_args=(lambda v, ch=ch: (v, ch)), get_args=(ch,),
 				validator=QDoubleValidator(), unit="dBm", abs_tolerance=0.05)
+			# Setting Power here is the global setting, which also re-couples the ports. Per-port
+			# boxes are added below the controls as the driver reports the ports.
+			couple = ParameterToggle(
+				self.bridge, "Couple ports", get=(lambda s, ch=ch: s.channels[ch].couple_port_power),
+				set_method="set_couple_port_power", set_args=(lambda v, ch=ch: (v, ch)), get_args=(ch,),
+				on_text="COUPLED", off_text="PER PORT")
 			cal = ParameterToggle(
 				self.bridge, "Calibration", get=(lambda s, ch=ch: s.channels[ch].cal_enabled),
 				set_method="set_cal_enabled", set_args=(lambda v, ch=ch: (v, ch)), get_args=(ch,),
 				on_text="ON", off_text="OFF")
 
-			controls = (f_start, f_end, points, ifbw, power, cal)
+			controls = (f_start, f_end, points, ifbw, power, couple, cal)
 			for row, control in enumerate(controls):
 				layout.addWidget(control, row, 0)
 
 			layout.setColumnStretch(1, 1)
-			layout.setRowStretch(len(controls), 1)
+			layout.setRowStretch(100, 1) # slack goes below the port boxes, wherever they end up
 			group.set_content_layout(layout)
 
 			self._channel_panels[ch] = group
+			self._channel_layouts[ch] = (layout, len(controls))
 			self.channel_controls[ch] = {"start": f_start, "stop": f_end, "points": points,
-				"ifbw": ifbw, "power": power, "cal": cal}
+				"ifbw": ifbw, "power": power, "couple": couple, "cal": cal, "ports": {}}
 
 			# Channels are built in whatever order they show up; keep the strip sorted.
 			position = sum(1 for other in self._channel_panels if other < ch)
 			self.channels_splitter.insertWidget(position, group)
+
+	def _build_ports(self, state):
+		''' Adds a power box for each test port the driver has reported for each channel. They
+		appear on demand because the port list is filled lazily, like the channels. '''
+
+		for ch, channel_state in state.channels.populated_items():
+
+			if ch not in self._channel_layouts:
+				continue
+
+			layout, first_row = self._channel_layouts[ch]
+			built = self.channel_controls[ch]["ports"]
+
+			for port, _ in channel_state.ports.populated_items():
+
+				if port in built:
+					continue
+
+				box = ParameterBox(
+					self.bridge, f"Port {port}", get=(lambda s, ch=ch, port=port: s.channels[ch].ports[port].power),
+					set_method="set_rf_power", set_args=(lambda v, ch=ch, port=port: (v, ch, port)), get_args=(ch, port),
+					validator=QDoubleValidator(), unit="dBm", abs_tolerance=0.05)
+				layout.addWidget(box, first_row + port, 0)
+				built[port] = box
 
 	def _update_traces(self, state):
 		''' Remembers each trace's legend label and drops cached sweeps of traces that no longer

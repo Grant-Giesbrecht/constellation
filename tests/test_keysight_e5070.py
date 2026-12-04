@@ -7,7 +7,7 @@ import pytest
 import pylogfile.base as plf
 
 from constellation.relay import CommandRelay
-from constellation.all import KeysightE5070, VNAChannelState, BasicVectorNetworkAnalyzerCtg as Ctg
+from constellation.all import KeysightE5070, VNAChannelState, VectorNetworkAnalyzerCtg as Ctg
 
 def make_log():
 	log = plf.LogPile()
@@ -83,13 +83,13 @@ def test_scpi_for_channel_settings():
 	vna.set_freq_start(1e6, channel=2)
 	vna.set_num_points(401, channel=2)
 	vna.set_res_bandwidth(1e3, channel=2)
-	vna.set_power(-10, channel=2)
+	vna.set_rf_power(-10, channel=2)
 	vna.set_cal_enabled(True, channel=2)
 	vna.set_rf_enable(False)
 	
 	sent = writes(vna)
 	for cmd in ("SENS2:FREQ:STAR 1000000.0", "SENS2:SWE:POIN 401", "SENS2:BAND 1000.0",
-			"SOUR2:POW -10", "SENS2:CORR:STAT ON", "OUTP OFF"):
+			"SOUR2:POW:PORT:COUP ON", "SOUR2:POW -10", "SENS2:CORR:STAT ON", "OUTP OFF"):
 		assert cmd in sent
 
 def test_getters_parse_instrument_notation():
@@ -323,6 +323,119 @@ def test_tdr_data_is_real_with_a_time_axis_from_the_configured_span():
 	sent = vna.relay.sent
 	assert sent.index("CALC1:PAR1:SEL") < sent.index("CALC1:SEL:DATA:FDAT?")
 
+def test_tdr_sweep_is_stored_in_the_tdr_state_and_kept_when_a_read_fails():
+	vna = tdr_vna({"CALC1:TRAN:TIME:STAR?": "0", "CALC1:TRAN:TIME:STOP?": "+4.0E-9", "CALC1:SEL:FORM?": "REAL"},
+		binary={"CALC1:SEL:DATA:FDAT?": [0.0, 0, 0.5, 0, 1.0, 0]})
+	data = vna.get_tdr_data("Ch1_Tr1")
+	
+	slot = vna._tdr_slot("Ch1_Tr1")
+	stored = vna.state.get(["traces", "data"], indices=[slot], fragment="tdr")
+	assert stored == data and stored["y"] == [0.0, 0.5, 1.0]
+	# The frequency-domain sweep on the core trace is a separate field and is not touched.
+	assert vna.state.get(["traces", "data"], indices=[vna._get_trace_idx("Ch1_Tr1")]) != stored
+	
+	# A failed transfer must not wipe the last good sweep.
+	vna.relay.binary["CALC1:SEL:DATA:FDAT?"] = []
+	assert vna.get_tdr_data("Ch1_Tr1") is None
+	assert vna.state.get(["traces", "data"], indices=[slot], fragment="tdr") == stored
+
+def test_every_tdr_setting_has_a_field_in_the_tdr_state():
+	from constellation.all import TDRMixin, VNATDRTraceState
+	
+	getters = {n for n in dir(TDRMixin) if n.startswith("get_tdr_")}
+	by_field = {"get_tdr_window_beta": "window_beta", "get_tdr_gate_enable": "gate_enabled",
+		"get_tdr_gate_type": "gate_type", "get_tdr_gate_shape": "gate_shape",
+		"get_tdr_gate_start": "gate_start", "get_tdr_gate_stop": "gate_stop",
+		"get_tdr_gate_center": "gate_center", "get_tdr_gate_span": "gate_span",
+		"get_tdr_enable": "enabled", "get_tdr_mode": "mode", "get_tdr_stimulus": "stimulus",
+		"get_tdr_time_start": "time_start", "get_tdr_time_stop": "time_stop", "get_tdr_window": "window",
+		"get_tdr_edge_time": "edge_time", "get_tdr_data": "data"}
+	
+	assert getters == set(by_field), "a new TDR getter needs a state field (and an entry here)"
+	assert set(by_field.values()) <= set(VNATDRTraceState.__state_fields__)
+
+def _tdr_entry(vna, name="Ch1_Tr1"):
+	return vna.state.state_fragments["tdr"].traces[vna._tdr_slot(name)]
+
+def test_gate_scpi_selects_the_trace_and_uses_its_channel():
+	vna = tdr_vna()
+	vna.relay.sent.clear()
+	vna.set_tdr_gate_enable(True, "Ch2_Tr1")
+	vna.set_tdr_gate_type(TDRMixin.GATE_NOTCH, "Ch1_Tr2")
+	vna.set_tdr_gate_shape(TDRMixin.GATE_SHAPE_WIDE, "Ch1_Tr2")
+	vna.set_tdr_gate_start(-1e-9, "Ch1_Tr2")
+	vna.set_tdr_gate_stop(3e-9, "Ch1_Tr2")
+	vna.set_tdr_gate_center(1e-9, "Ch1_Tr2")
+	vna.set_tdr_gate_span(2e-9, "Ch1_Tr2")
+	
+	assert writes(vna)[0] == "CALC2:PAR1:SEL"
+	assert [c for c in writes(vna) if not c.endswith(":SEL")] == [
+		"CALC2:FILT:TIME:STAT ON", "CALC1:FILT:TIME:TYPE NOTC", "CALC1:FILT:TIME:SHAP WIDE",
+		"CALC1:FILT:TIME:STAR -1e-09", "CALC1:FILT:TIME:STOP 3e-09",
+		"CALC1:FILT:TIME:CENT 1e-09", "CALC1:FILT:TIME:SPAN 2e-09",
+	]
+
+def test_gate_getters_parse_replies_into_state():
+	vna = tdr_vna({"CALC1:FILT:TIME:STAT?": "1", "CALC1:FILT:TIME:TYPE?": "NOTC", "CALC1:FILT:TIME:SHAP?": "MAX",
+		"CALC1:FILT:TIME:STAR?": "-1.0E-9", "CALC1:FILT:TIME:STOP?": "+3.0E-9",
+		"CALC1:FILT:TIME:CENT?": "+1.0E-9", "CALC1:FILT:TIME:SPAN?": "+4.0E-9"})
+	n = "Ch1_Tr1"
+	
+	assert vna.get_tdr_gate_enable(n) is True
+	assert vna.get_tdr_gate_type(n) == TDRMixin.GATE_NOTCH
+	assert vna.get_tdr_gate_shape(n) == TDRMixin.GATE_SHAPE_MAXIMUM
+	assert vna.get_tdr_gate_start(n) == pytest.approx(-1e-9)
+	assert vna.get_tdr_gate_span(n) == pytest.approx(4e-9)
+	e = _tdr_entry(vna)
+	assert (e.gate_enabled, e.gate_type, e.gate_shape) == (True, TDRMixin.GATE_NOTCH, TDRMixin.GATE_SHAPE_MAXIMUM)
+	assert e.gate_stop is None  # never read, so never invented
+
+def test_setting_a_gate_edge_rereads_the_whole_gate_because_the_instrument_moves_the_rest():
+	vna = tdr_vna({"CALC1:FILT:TIME:STAR?": "0", "CALC1:FILT:TIME:STOP?": "+4.0E-9",
+		"CALC1:FILT:TIME:CENT?": "+2.0E-9", "CALC1:FILT:TIME:SPAN?": "+4.0E-9"})
+	vna.set_tdr_gate_start(0, "Ch1_Tr1")
+	
+	e = _tdr_entry(vna)
+	assert (e.gate_start, e.gate_stop, e.gate_center, e.gate_span) == pytest.approx((0, 4e-9, 2e-9, 4e-9))
+
+def test_window_beta_is_written_and_read_exactly_and_not_rounded_to_a_preset():
+	vna = tdr_vna({"CALC1:TRAN:TIME:KBES?": "+9"})
+	vna.relay.sent.clear()
+	vna.set_tdr_window_beta(9, "Ch1_Tr1")
+	
+	assert "CALC1:TRAN:TIME:KBES 9" in writes(vna)
+	e = _tdr_entry(vna)
+	assert e.window_beta == 9.0                      # the exact value...
+	assert e.window == TDRMixin.WINDOW_NORMAL        # ...while the preset field is still just the nearest
+
+def test_setting_the_window_rereads_beta_and_edge_time_which_the_instrument_changes_with_it():
+	vna = tdr_vna({"CALC1:TRAN:TIME:KBES?": "+13", "CALC1:TRAN:TIME:TYPE?": "LPAS",
+		"CALC1:TRAN:TIME:STIM?": "STEP", "CALC1:TRAN:TIME:STEP:RTIM?": "+2.5E-10"})
+	vna.set_tdr_window(TDRMixin.WINDOW_MAXIMUM, "Ch1_Tr1")
+	
+	e = _tdr_entry(vna)
+	assert e.window_beta == 13.0 and e.edge_time == pytest.approx(2.5e-10)
+
+def test_dummy_gate_and_window_settings_stay_self_consistent():
+	vna = KeysightE5070("DUMMY", make_log(), dummy=True, relay=_CannedRelay())
+	name = vna.state.traces[vna.first_trace].id_str
+	
+	vna.set_tdr_gate_start(1e-9, name)
+	vna.set_tdr_gate_stop(5e-9, name)
+	assert vna.get_tdr_gate_center(name) == pytest.approx(3e-9)
+	assert vna.get_tdr_gate_span(name) == pytest.approx(4e-9)
+	vna.set_tdr_gate_center(10e-9, name)
+	assert vna.get_tdr_gate_start(name) == pytest.approx(8e-9)
+	
+	vna.set_tdr_window(TDRMixin.WINDOW_MAXIMUM, name)
+	assert vna.get_tdr_window_beta(name) == 13.0
+	vna.set_tdr_window_beta(0.2, name)
+	assert vna.get_tdr_window(name) == TDRMixin.WINDOW_MINIMUM
+	
+	vna.set_tdr_gate_enable(True, name)
+	vna.set_tdr_gate_type(TDRMixin.GATE_NOTCH, name)
+	assert vna.get_tdr_gate_enable(name) is True and vna.get_tdr_gate_type(name) == TDRMixin.GATE_NOTCH
+
 def test_has_tdr_option_reads_the_option_list():
 	assert make_canned({"*OPT?": '"245,010,SA1"'}).has_tdr_option() is True
 	assert make_canned({"*OPT?": "245"}).has_tdr_option() is False
@@ -339,3 +452,58 @@ def test_refresh_puts_back_the_trace_the_user_had_selected():
 	sel = [c for c in writes(vna) if c.endswith(":SEL")]
 	assert [c for c in sel if c.startswith("CALC1")][-1] == "CALC1:PAR2:SEL"
 	assert [c for c in sel if c.startswith("CALC2")][-1] == "CALC2:PAR1:SEL"
+
+
+# ---- Port power: global vs per-port, and coupling ----
+
+PORTS = {**TWO_CHANNELS, "SERV:PORT:COUN?": "+4"}
+
+def _port_vna(extra=None):
+	vna = make_canned({**PORTS, **(extra or {})})
+	vna.refresh_channels_and_traces()
+	vna.relay.sent.clear()
+	return vna
+
+def test_global_rf_power_recouples_the_ports_before_setting_the_level():
+	vna = _port_vna()
+	vna.set_rf_power(-20, channel=1)
+	assert [c for c in writes(vna) if not c.endswith(":SEL")][:2] == ["SOUR1:POW:PORT:COUP ON", "SOUR1:POW -20"]
+
+def test_port_rf_power_decouples_and_sets_only_that_port():
+	vna = _port_vna()
+	vna.set_rf_power(-35, channel=1, port=2)
+	assert writes(vna) == ["SOUR1:POW:PORT:COUP OFF", "SOUR1:POW:PORT2 -35"]
+
+def test_couple_port_power_scpi_and_getters():
+	vna = _port_vna({"SOUR1:POW:PORT:COUP?": "0", "SOUR1:POW:PORT3?": "-42.5", "SOUR1:POW?": "-10"})
+	vna.set_couple_port_power(False, channel=1)
+	assert "SOUR1:POW:PORT:COUP OFF" in writes(vna)
+	assert vna.get_couple_port_power(1) is False
+	assert vna.get_rf_power(1, 3) == -42.5
+	assert vna.get_rf_power(1) == -10.0   # the channel's global level, not a port's
+
+def test_refresh_reads_the_port_count_and_each_ports_power():
+	vna = make_canned({**PORTS, "SOUR1:POW:PORT:COUP?": "0", "SOUR1:POW:PORT1?": "-10", "SOUR1:POW:PORT4?": "-50"})
+	vna.refresh_channels_and_traces()
+	ch = vna.state.channels[1]
+	assert vna.state.num_ports == 4
+	assert [p for p, _ in ch.ports.populated_items()] == [1, 2, 3, 4]
+	assert ch.ports[4].power == -50.0 and ch.couple_port_power is False
+
+def test_dummy_ports_follow_the_channel_while_coupled_and_decouple_on_a_port_set():
+	vna = KeysightE5070("DUMMY", make_log(), dummy=True, relay=_CannedRelay())
+	assert vna.get_couple_port_power(1) is True
+	
+	vna.set_rf_power(-30, channel=1)
+	assert vna.get_rf_power(1, 1) == vna.get_rf_power(1, 2) == -30
+	
+	vna.set_rf_power(-45, channel=1, port=2)
+	assert vna.get_couple_port_power(1) is False
+	assert (vna.get_rf_power(1, 1), vna.get_rf_power(1, 2), vna.get_rf_power(1)) == (-30, -45, -30)
+	
+	vna.set_couple_port_power(True, channel=1)   # re-coupling pulls the ports back to the channel level
+	assert vna.get_couple_port_power(1) is True and vna.get_rf_power(1, 2) == -30
+	
+	vna.set_rf_power(-45, channel=1, port=2)
+	vna.set_rf_power(-12, channel=1)            # a global set re-couples too
+	assert vna.get_couple_port_power(1) is True and vna.get_rf_power(1, 2) == -12

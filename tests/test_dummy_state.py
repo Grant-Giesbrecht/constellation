@@ -402,7 +402,7 @@ ALLOWED_ENABLEDUMMY = {
 	"Oscilloscope": {"get_waveform", "run_acquisition", "stop_acquisition",
 	                 "do_single_trigger", "do_force_trigger"},
 	"PowerSupply": {"get_measured_voltage", "get_measured_current", "get_measured_power"},
-	"BasicVectorNetworkAnalyzerCtg": {"get_trace_data"},
+	"VectorNetworkAnalyzerCtg": {"get_trace_data"},
 	"DigitalMultimeter": {"get_value"},
 	"SpectrumAnalyzer": {"get_trace_data"},
 	"Thermometer": {"get_temperature", "get_sensor_reading"},
@@ -2249,7 +2249,7 @@ def test_both_spectrum_analyzer_drivers_construct_and_read_in_dummy():
 		assert len(driver.get_trace_data(1)["y"]) > 0
 
 @pytest.mark.parametrize("getter", [
-	"get_freq_start", "get_freq_end", "get_num_points", "get_power", "get_res_bandwidth",
+	"get_freq_start", "get_freq_end", "get_num_points", "get_rf_power", "get_res_bandwidth",
 ])
 def test_vna_dummy_channel_getters_return_a_value(getter):
 	vna = make_dummy_vna()

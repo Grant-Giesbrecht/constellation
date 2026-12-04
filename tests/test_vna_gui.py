@@ -49,16 +49,16 @@ def _panel(log):
 
 def test_gui_is_registered_for_every_vna_driver():
 	from constellation.ui import _GUI_REGISTRY
-	from constellation.instrument_control.vector_network_analyzer.vector_network_analyzer_ctg import BasicVectorNetworkAnalyzerCtg
+	from constellation.instrument_control.vector_network_analyzer.vector_network_analyzer_ctg import VectorNetworkAnalyzerCtg
 	from constellation.instrument_control.vector_network_analyzer.vector_network_analyzer_gui import VectorNetworkAnalyzerWidget
 
-	assert _GUI_REGISTRY[BasicVectorNetworkAnalyzerCtg] is VectorNetworkAnalyzerWidget
+	assert _GUI_REGISTRY[VectorNetworkAnalyzerCtg] is VectorNetworkAnalyzerWidget
 
 def test_a_box_is_built_for_each_populated_channel(qt_app, log):
 	widget, driver = _panel(log)
 
 	assert list(widget.channel_controls) == [1]
-	assert set(widget.channel_controls[1]) == {"start", "stop", "points", "ifbw", "power", "cal"}
+	assert set(widget.channel_controls[1]) == {"start", "stop", "points", "ifbw", "power", "couple", "cal", "ports"}
 
 def test_channels_appearing_later_are_added_in_order_and_kept(qt_app, log):
 	from constellation.instrument_control.vector_network_analyzer.vector_network_analyzer_ctg import VNAChannelState
@@ -146,3 +146,16 @@ def test_db_conversion_survives_a_zero_sample():
 	from constellation.instrument_control.vector_network_analyzer.vector_network_analyzer_gui import sparam_to_db
 
 	assert np.isfinite(sparam_to_db([0j])).all()
+
+def test_port_power_boxes_follow_the_ports_the_driver_reports(qt_app, log):
+	widget, driver = _panel(log)
+
+	assert sorted(widget.channel_controls[1]["ports"]) == [1, 2]
+	box = widget.channel_controls[1]["ports"][2]
+	assert box.set_args(-30.0) == (-30.0, 1, 2)   # value, channel, port
+	assert widget.channel_controls[1]["power"].set_args(-30.0) == (-30.0, 1)  # global: no port
+
+	driver.state.channels[1].ports[3] = type(driver.state.channels[1].ports[1])(log=log)
+	widget.on_state_changed(driver.state)
+	assert sorted(widget.channel_controls[1]["ports"]) == [1, 2, 3]
+	assert widget.channel_controls[1]["ports"][3].get(driver.state) is None  # never read: not invented

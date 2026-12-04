@@ -20,10 +20,10 @@ zva = RohdeSchwarzZVA("TCPIP0::169.254.131.24::INSTR", log)
 zva.refresh_channels_and_traces()
 
 # Find trace names for each measurement
-trc_s11 = zva.find_trace(BasicVectorNetworkAnalyzerCtg.MEAS_S11)
-trc_s12 = zva.find_trace(BasicVectorNetworkAnalyzerCtg.MEAS_S12)
-trc_s21 = zva.find_trace(BasicVectorNetworkAnalyzerCtg.MEAS_S21)
-trc_s22 = zva.find_trace(BasicVectorNetworkAnalyzerCtg.MEAS_S22)
+trc_s11 = zva.find_trace(VectorNetworkAnalyzerCtg.MEAS_S11)
+trc_s12 = zva.find_trace(VectorNetworkAnalyzerCtg.MEAS_S12)
+trc_s21 = zva.find_trace(VectorNetworkAnalyzerCtg.MEAS_S21)
+trc_s22 = zva.find_trace(VectorNetworkAnalyzerCtg.MEAS_S22)
 
 # Check if any required traces were not found
 if None in [trc_s11, trc_s12, trc_s21, trc_s22]:

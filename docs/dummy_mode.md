@@ -130,7 +130,7 @@ Anything not on this list must not be decorated. The authoritative list is `ALLO
 | `Oscilloscope` | `run_acquisition`, `stop_acquisition` | Pure hardware actions, no state |
 | `Oscilloscope` | `do_single_trigger`, `do_force_trigger` | Pure hardware actions, no state |
 | `PowerSupply` | `get_measured_voltage`, `get_measured_current`, `get_measured_power` | Readings, not settings — setpoint + noise while the output is on, near zero while off |
-| `BasicVectorNetworkAnalyzerCtg` | `get_trace_data` | Measurement data, not a setting |
+| `VectorNetworkAnalyzerCtg` | `get_trace_data` | Measurement data, not a setting |
 
 `ArbitraryWaveformGenerator`, `DigitalMultimeter` and `SpectrumAnalyzer` have **no**
 `dummy_responder` override at all — every case they used to have was literally

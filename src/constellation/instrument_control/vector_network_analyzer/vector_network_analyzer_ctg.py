@@ -46,16 +46,31 @@ class VNATraceState(InstrumentState):
 		self.add_param("enabled", unit="bool", value=False)
 		
 		self.add_param("id_str") # Trace name, per the instrument. This is used in many instruments' SCPI commands to determine which trace is being referred to.
-		self.add_param("measurement") # For example: BasicVectorNetworkAnalyzerState.MEAS_S11
-		self.add_param("format") # For example: BasicVectorNetworkAnalyzerState.FORM_LOG_MAG
+		self.add_param("measurement") # For example: VectorNetworkAnalyzerState.MEAS_S11
+		self.add_param("format") # For example: VectorNetworkAnalyzerState.FORM_LOG_MAG
 		
 		self.add_param("data", is_data=True, value={"freq_Hz":[], "meas_dB":[]})
+
+class VNAPortState(InstrumentState):
+	""" Source power of one test port within a channel. Only meaningful while the channel's ports
+	are decoupled; while coupled every port simply follows the channel power. """
+	
+	__state_fields__ = ("power",)
+	
+	def __init__(self, log:plf.LogPile=None):
+		super().__init__(log)
+		
+		self.add_param("power", unit="dBm")
 
 class VNAChannelState(InstrumentState):
 	""" Describes the state of one VNA channel.
 	"""
 	
-	__state_fields__ = ("enabled", "freq_start", "freq_end", "res_bw", "cal_enabled", "num_points", "power")
+	# The most test ports any VNA this category covers is expected to have. It only sizes the
+	# lazily-filled `ports` list; the instrument's real count is VectorNetworkAnalyzerState.num_ports.
+	MAX_PORTS = 16
+	
+	__state_fields__ = ("enabled", "freq_start", "freq_end", "res_bw", "cal_enabled", "num_points", "power", "couple_port_power", "ports")
 	
 	def __init__(self, log:plf.LogPile=None):
 		super().__init__(log)
@@ -68,12 +83,18 @@ class VNAChannelState(InstrumentState):
 		self.add_param("cal_enabled", unit="bool")
 		
 		self.add_param("num_points", unit="")
+		
+		# Channel (global) source power. While `couple_port_power` is True this is every port's power.
 		self.add_param("power", unit="dBm")
+		self.add_param("couple_port_power", unit="bool")
+		
+		# Per-port power, filled in lazily as ports are read or set (see VNAPortState)
+		self.add_param("ports", unit="", value=IndexedList(1, self.MAX_PORTS, validate_type=VNAPortState, log=log))
 
 
-class BasicVectorNetworkAnalyzerState(InstrumentState):
+class VectorNetworkAnalyzerState(InstrumentState):
 	
-	__state_fields__ = ("first_channel", "num_channels", "first_trace", "num_traces", "rf_enable", "channels", "traces")
+	__state_fields__ = ("first_channel", "num_channels", "first_trace", "num_traces", "num_ports", "rf_enable", "channels", "traces")
 	
 	def __init__(self, first_channel:int, num_channels:int, first_trace:int, num_traces:int, log:plf.LogPile=None):
 		super().__init__(log)
@@ -82,6 +103,7 @@ class BasicVectorNetworkAnalyzerState(InstrumentState):
 		self.add_param("num_channels", unit="1", value=num_channels)
 		self.add_param("first_trace", unit="1", value=first_trace)
 		self.add_param("num_traces", unit="1", value=num_traces)
+		self.add_param("num_ports", unit="1") # Test ports the instrument has; read with get_num_ports()
 		
 		self.add_param("rf_enable", unit="bool")
 		self.add_param("channels", unit="", value=IndexedList(self.first_channel, self.num_channels, validate_type=VNAChannelState, log=log))
@@ -103,7 +125,7 @@ class BasicVectorNetworkAnalyzerState(InstrumentState):
 		# for tr in self.traces.get_range():
 		# 	self.traces[tr] = VNATraceState(log=log)
 
-class BasicVectorNetworkAnalyzerCtg(Driver):
+class VectorNetworkAnalyzerCtg(Driver):
 	
 	# Measurement options
 	MEAS_S11 = "meas-s11"
@@ -134,7 +156,7 @@ class BasicVectorNetworkAnalyzerCtg(Driver):
 	TRACES = "traces"
 	
 	def __init__(self, address:str, log:plf.LogPile, max_channels:int=24, max_traces:int=16, expected_idn:str="", first_channel:int=1, first_trace:int=1, relay:CommandRelay=None, **kwargs):
-		_state = BasicVectorNetworkAnalyzerState(first_channel, max_channels, first_trace, max_traces, log=log)
+		_state = VectorNetworkAnalyzerState(first_channel, max_channels, first_trace, max_traces, log=log)
 		super().__init__(address, log, relay=relay, state=_state, expected_idn=expected_idn, first_channel_num=first_channel, first_trace_num=first_trace, **kwargs)
 		
 		self.max_channels = max_channels
@@ -146,11 +168,11 @@ class BasicVectorNetworkAnalyzerCtg(Driver):
 	def modify_state(self, query_func:callable, params:tuple, value, indices:tuple=None, fragment:str=None):
 		''' Creates the channel state object on first use, then defers to Driver.modify_state().
 
-		Channel state is built lazily (see BasicVectorNetworkAnalyzerState), and nothing
+		Channel state is built lazily (see VectorNetworkAnalyzerState), and nothing
 		guarantees refresh_channels_and_traces() ran before the first get_*/set_* on a real
 		instrument. Without this, `get_freq_start(1)` read the value fine and then failed to
-		store it with "channels index 1 is not populated". A channel the caller addresses
-		directly is by definition one they expect to exist, so it is created on demand.
+		store it with "channels index 1 is not populated". A channel (or port) the caller
+		addresses directly is by definition one they expect to exist, so it is created on demand.
 		Indices outside the instrument's channel range are left alone to fail as before. '''
 
 		if params and params[0] == self.CHANNELS and indices and indices[0] is not None:
@@ -158,7 +180,13 @@ class BasicVectorNetworkAnalyzerCtg(Driver):
 			in_range = self.first_channel <= ch < self.first_channel + self.max_channels
 			if in_range and not self.state.channels.idx_is_populated(ch):
 				self.state.channels[ch] = VNAChannelState(log=self.log)
-
+			
+			# Same for a port within the channel (["channels", "ports", ...] with indices [ch, port])
+			if in_range and len(params) > 1 and params[1] == "ports" and len(indices) > 1 and indices[1] is not None:
+				ports = self.state.channels[ch].ports
+				if 1 <= indices[1] <= VNAChannelState.MAX_PORTS and not ports.idx_is_populated(indices[1]):
+					ports[indices[1]] = VNAPortState(log=self.log)
+		
 		return super().modify_state(query_func, params, value, indices=indices, fragment=fragment)
 
 	def init_dummy_state(self) -> None:
@@ -171,7 +199,7 @@ class BasicVectorNetworkAnalyzerCtg(Driver):
 		
 		Note the extra step this category needs: unlike the oscilloscope, VNA channels and traces
 		are created lazily (a VNA can have hundreds, and pre-allocating them all would make the
-		state dict enormous - see the note in BasicVectorNetworkAnalyzerState). So the first
+		state dict enormous - see the note in VectorNetworkAnalyzerState). So the first
 		channel object has to be constructed here before anything can be written into it;
 		otherwise every state.set() reports "index is not populated".
 		'''
@@ -184,7 +212,13 @@ class BasicVectorNetworkAnalyzerCtg(Driver):
 		self.set_freq_start(1e9, channel=ch)
 		self.set_freq_end(10e9, channel=ch)
 		self.set_num_points(201, channel=ch)
-		self.set_power(-10, channel=ch)
+		
+		# Two ports, coupled at the channel power. The ports are created first so that the
+		# global set below has something to propagate the power to.
+		self.state.set(["num_ports"], 2)
+		for port in (1, 2):
+			self.state.channels[ch].ports[port] = VNAPortState(log=self.log)
+		self.set_rf_power(-10, channel=ch)
 		self.set_res_bandwidth(1e3, channel=ch)
 		self.set_cal_enabled(False, channel=ch)
 		self.set_rf_enable(True)
@@ -197,8 +231,8 @@ class BasicVectorNetworkAnalyzerCtg(Driver):
 			trace = VNATraceState(log=self.log)
 			trace.enabled = True
 			trace.id_str = f"dummy_trace_{tr}"
-			trace.measurement = BasicVectorNetworkAnalyzerCtg.MEAS_S21
-			trace.format = BasicVectorNetworkAnalyzerCtg.FORM_LOG_MAG
+			trace.measurement = VectorNetworkAnalyzerCtg.MEAS_S21
+			trace.format = VectorNetworkAnalyzerCtg.FORM_LOG_MAG
 			self.state.traces[tr] = trace
 		
 		self.remake_dummy_traces()
@@ -304,14 +338,6 @@ class BasicVectorNetworkAnalyzerCtg(Driver):
 		return self.modify_state(None, ["channels", "freq_end"], self._super_hint, indices=[channel])
 	
 	@abstractmethod
-	def set_power(self, p_dBm:float, channel:int=1):
-		self.modify_state(self.get_power, ["channels", "power"], p_dBm, indices=[channel])
-	
-	@abstractmethod
-	def get_power(self, channel:int=1):
-		return self.modify_state(None, ["channels", "power"], self._super_hint, indices=[channel])
-	
-	@abstractmethod
 	def set_num_points(self, points:int, channel:int=1):
 		self.modify_state(self.get_num_points, ["channels", "num_points"], points, indices=[channel])
 	
@@ -358,19 +384,88 @@ class BasicVectorNetworkAnalyzerCtg(Driver):
 	def get_rf_enable(self):
 		return self.modify_state(None, ["rf_enable"], self._super_hint)
 	
+	def _parse_int(self, response:str):
+		''' Integer out of a reply, tolerating the "+1.0E+0" form. None if unparsable. '''
+		try:
+			return int(float(response.strip()))
+		except (ValueError, AttributeError):
+			return None
+
 	@abstractmethod
-	def set_rf_power(self, power_dBm:float, channel:int=1):
-		self.modify_state(self.get_rf_power, ["channels", "power"], power_dBm, indices=[channel])
+	def get_num_ports(self):
+		''' Number of test ports the instrument has. Needed to enumerate per-port power. '''
+		return self.modify_state(None, ["num_ports"], self._super_hint)
 	
 	@abstractmethod
-	def get_rf_power(self, channel:int=1):
-		return self.modify_state(None, ["channels", "power"], self._super_hint, indices=[channel])
+	def set_rf_power(self, power_dBm:float, channel:int=1, port:int=None):
+		''' Sets the RF source power, in dBm.
+		
+		`port=None` (default) is the GLOBAL setting: the channel's power, applied to every test
+		port, and it turns port-power coupling back on (see set_couple_port_power()). `port=n` sets
+		only that port's power and turns coupling off for the channel, leaving the other ports
+		where they were.
+		
+		Power is a property of the channel, so it is shared by every trace on it.
+		'''
+		
+		if port is None:
+			self.modify_state(lambda: self.get_rf_power(channel), ["channels", "power"], power_dBm, indices=[channel])
+			
+			# A global set re-couples the ports, so every port now sits at the channel power.
+			self.modify_state(lambda: self.get_couple_port_power(channel), ["channels", "couple_port_power"], True, indices=[channel])
+			self._sync_known_ports(channel, power_dBm)
+		else:
+			self.modify_state(lambda: self.get_rf_power(channel, port), ["channels", "ports", "power"], power_dBm, indices=[channel, port])
+			self.modify_state(lambda: self.get_couple_port_power(channel), ["channels", "couple_port_power"], False, indices=[channel])
+	
+	@abstractmethod
+	def get_rf_power(self, channel:int=1, port:int=None):
+		''' Reads the RF source power, in dBm: the channel's global power for `port=None`, or the
+		power at one test port for `port=n` (which equals the channel power while coupled). '''
+		
+		if port is None:
+			return self.modify_state(None, ["channels", "power"], self._super_hint, indices=[channel])
+		return self.modify_state(None, ["channels", "ports", "power"], self._super_hint, indices=[channel, port])
+	
+	@abstractmethod
+	def set_couple_port_power(self, couple:bool, channel:int=1):
+		''' Couples or decouples the test ports' source power for a channel.
+		
+		Coupled (True): every port outputs the channel power, and set_rf_power() with no port
+		changes them all together. Enabling it pulls every port back to the channel power.
+		Decoupled (False): each port's power can be set on its own with set_rf_power(port=n).
+		Setting a single port's power decouples automatically, so this is mainly for re-coupling
+		without choosing a new level, or decoupling without changing any level yet.
+		'''
+		
+		self.modify_state(lambda: self.get_couple_port_power(channel), ["channels", "couple_port_power"], couple, indices=[channel])
+		
+		if couple:
+			# Ports snap to the channel power.
+			power = self.state.get(["channels", "power"], indices=[channel])
+			self._sync_known_ports(channel, power)
+	
+	@abstractmethod
+	def get_couple_port_power(self, channel:int=1):
+		''' Whether the channel's test-port powers are coupled (all equal to the channel power). '''
+		return self.modify_state(None, ["channels", "couple_port_power"], self._super_hint, indices=[channel])
+	
+	def _sync_known_ports(self, channel:int, power_dBm:float):
+		''' After the ports are coupled, brings every port already tracked in state to the channel
+		power: re-read from the instrument, or (dummy mode) set directly. '''
+		
+		if power_dBm is None or not self.state.channels.idx_is_populated(channel):
+			return
+		
+		for port, _ in self.state.channels[channel].ports.populated_items():
+			self.modify_state(lambda port=port: self.get_rf_power(channel, port), ["channels", "ports", "power"], power_dBm, indices=[channel, port])
 	
 	@abstractmethod
 	def refresh_channels_and_traces(self):
 		pass
 	
 	def refresh_state(self):
+		self.get_num_ports()
 		self.refresh_channels_and_traces()
 		self.get_rf_enable()
 	
@@ -398,7 +493,8 @@ class VNATDRTraceState(InstrumentState):
 	channel, so the same channel can show S11 in frequency domain beside S11 as a TDR step.
 	"""
 	
-	__state_fields__ = ("trace_name", "enabled", "mode", "stimulus", "time_start", "time_stop", "window", "edge_time")
+	__state_fields__ = ("trace_name", "enabled", "mode", "stimulus", "time_start", "time_stop", "window", "window_beta", "edge_time",
+		"gate_enabled", "gate_type", "gate_shape", "gate_start", "gate_stop", "gate_center", "gate_span", "data")
 	
 	def __init__(self, log:plf.LogPile=None):
 		super().__init__(log=log)
@@ -411,6 +507,28 @@ class VNATDRTraceState(InstrumentState):
 		self.add_param("time_stop", unit="s")
 		self.add_param("window", unit="") # e.g. TDRMixin.WINDOW_NORMAL
 		self.add_param("edge_time", unit="s")
+		
+		# The window's shape parameter itself. `window` above is only the nearest named preset, so
+		# a beta set from the front panel (or by set_tdr_window_beta) would otherwise be lost.
+		# Beta, edge_time and the window preset are linked on the hardware: changing one changes
+		# the others, so a driver refreshes all three after setting any of them.
+		self.add_param("window_beta", unit="")
+		
+		# Gating: removes everything outside (or, for a notch gate, inside) a window of time
+		# from the time-domain data, to isolate one reflection. start/stop and center/span are
+		# two descriptions of the same gate and also move together.
+		self.add_param("gate_enabled", unit="bool")
+		self.add_param("gate_type", unit="") # e.g. TDRMixin.GATE_BANDPASS
+		self.add_param("gate_shape", unit="") # e.g. TDRMixin.GATE_SHAPE_NORMAL
+		self.add_param("gate_start", unit="s")
+		self.add_param("gate_stop", unit="s")
+		self.add_param("gate_center", unit="s")
+		self.add_param("gate_span", unit="s")
+		
+		# The last time-domain sweep read with get_tdr_data(), in that method's dict shape
+		# ({"x": time_s, "y": ..., "x_units", "y_units"}). Kept apart from VNATraceState.data,
+		# which holds the same trace's frequency-domain sweep: one trace can have both.
+		self.add_param("data", is_data=True, value={"x": [], "y": []})
 
 class VNATDRMixinState(InstrumentState):
 	
@@ -425,15 +543,21 @@ class VNATDRMixinState(InstrumentState):
 		self.add_param("traces", unit="", value=IndexedList(first_index=1, num_indices=128, validate_type=VNATDRTraceState, log=log))
 
 class TDRMixin:
-	''' Time domain reflectometry for VNAs that offer it (typically as a licensed option).
+	''' Time domain reflectometry for VNAs that offer it (a licensed option on some models).
 	
 	A VNA does TDR by measuring in the frequency domain and inverse-transforming the result,
 	so these settings sit *on top of* an ordinary S-parameter trace: enable the transform on a
 	trace, pick how the frequency data is windowed and which stimulus to synthesize, and read
 	the trace back as a function of time. TDR is normally S11 or S22 in `FORM_REAL`.
 	
-	Use as `class MyVNA(BasicVectorNetworkAnalyzerCtg, TDRMixin)`. All settings are per trace,
+	Use as `class MyVNA(VectorNetworkAnalyzerCtg, TDRMixin)`. All settings are per trace,
 	addressed by the same trace names as `get_trace_data()`.
+	
+	**Signal power is not a TDR setting.** The instrument sweeps frequency and computes the time
+	trace from that measurement, so there is no separate TDR stimulus level: the power is the
+	channel's source power, `set_rf_power()`, shared by every trace on the channel. Lowering it makes
+	the time-domain trace noisier but does not change its scale (a reflection coefficient is a
+	ratio, so an open still reads about +1); the IF bandwidth is the other noise control.
 	'''
 	
 	__state_key__ = "tdr"
@@ -453,6 +577,22 @@ class TDRMixin:
 	WINDOW_MINIMUM = "tdr-window-minimum"
 	WINDOW_NORMAL = "tdr-window-normal"
 	WINDOW_MAXIMUM = "tdr-window-maximum"
+	
+	# Gate type: BANDPASS keeps what is inside the gate (isolate one reflection), NOTCH removes it
+	# (cut one reflection out).
+	GATE_BANDPASS = "tdr-gate-bandpass"
+	GATE_NOTCH = "tdr-gate-notch"
+	
+	# Gate edge sharpness, named like the windows: MINIMUM is the sharpest cut-off with the most
+	# ringing, MAXIMUM the gentlest.
+	GATE_SHAPE_MINIMUM = "tdr-gate-shape-minimum"
+	GATE_SHAPE_NORMAL = "tdr-gate-shape-normal"
+	GATE_SHAPE_WIDE = "tdr-gate-shape-wide"
+	GATE_SHAPE_MAXIMUM = "tdr-gate-shape-maximum"
+	
+	# What dummy mode reports for the window preset <-> beta relation. Invented, only so a dummy
+	# instrument stays self-consistent; real hardware reports its own.
+	_DUMMY_WINDOW_BETA = {WINDOW_MINIMUM: 0.0, WINDOW_NORMAL: 6.0, WINDOW_MAXIMUM: 13.0}
 	
 	def _tdr_fragment(self):
 		return self.state.state_fragments[self.__state_key__]
@@ -490,6 +630,14 @@ class TDRMixin:
 			entry.time_stop = 10e-9
 			entry.window = TDRMixin.WINDOW_NORMAL
 			entry.edge_time = 100e-12
+			entry.window_beta = TDRMixin._DUMMY_WINDOW_BETA[TDRMixin.WINDOW_NORMAL]
+			entry.gate_enabled = False
+			entry.gate_type = TDRMixin.GATE_BANDPASS
+			entry.gate_shape = TDRMixin.GATE_SHAPE_NORMAL
+			entry.gate_start = -10e-9
+			entry.gate_stop = 10e-9
+			entry.gate_center = 0.0
+			entry.gate_span = 20e-9
 		traces[idx] = entry
 		
 		return idx
@@ -509,6 +657,29 @@ class TDRMixin:
 		if idx is None:
 			return None
 		return self.modify_state(None, ["traces", field], self._super_hint, indices=[idx], fragment=self.__state_key__)
+	
+	def _dummy_link(self, trace_name:str, changed:str):
+		''' Dummy mode only: keeps settings the hardware couples consistent after `changed` is
+		set - window preset <-> beta, gate start/stop <-> center/span. A real instrument does this
+		itself and its driver re-reads the siblings; a dummy one has nothing to re-read. '''
+		
+		if not self.dummy:
+			return
+		idx = self._tdr_slot(trace_name)
+		if idx is None:
+			return
+		e = self._tdr_fragment().traces[idx]
+		
+		if changed == "window" and e.window in self._DUMMY_WINDOW_BETA:
+			e.window_beta = self._DUMMY_WINDOW_BETA[e.window]
+		elif changed == "window_beta" and e.window_beta is not None:
+			e.window = min(self._DUMMY_WINDOW_BETA, key=lambda w: abs(self._DUMMY_WINDOW_BETA[w] - e.window_beta))
+		elif changed in ("gate_start", "gate_stop") and None not in (e.gate_start, e.gate_stop):
+			e.gate_center = (e.gate_start + e.gate_stop) / 2
+			e.gate_span = e.gate_stop - e.gate_start
+		elif changed in ("gate_center", "gate_span") and None not in (e.gate_center, e.gate_span):
+			e.gate_start = e.gate_center - e.gate_span / 2
+			e.gate_stop = e.gate_center + e.gate_span / 2
 	
 	@abstractmethod
 	def set_tdr_enable(self, enable:bool, trace_name:str):
@@ -553,10 +724,84 @@ class TDRMixin:
 	@abstractmethod
 	def set_tdr_window(self, window:str, trace_name:str):
 		self._tdr_set(self.get_tdr_window, "window", window, trace_name)
+		self._dummy_link(trace_name, "window")
 	
 	@abstractmethod
 	def get_tdr_window(self, trace_name:str):
 		return self._tdr_get("window", trace_name)
+	
+	@abstractmethod
+	def set_tdr_window_beta(self, beta:float, trace_name:str):
+		''' Sets the window's shape parameter directly, for settings between the named presets.
+		Larger values give less ringing and a slower edge. The valid range is the instrument's;
+		one that clamps will report the value it actually took. Linked to the window preset and
+		to edge time. '''
+		self._tdr_set(self.get_tdr_window_beta, "window_beta", beta, trace_name)
+		self._dummy_link(trace_name, "window_beta")
+	
+	@abstractmethod
+	def get_tdr_window_beta(self, trace_name:str):
+		return self._tdr_get("window_beta", trace_name)
+	
+	@abstractmethod
+	def set_tdr_gate_enable(self, enable:bool, trace_name:str):
+		self._tdr_set(self.get_tdr_gate_enable, "gate_enabled", enable, trace_name)
+	
+	@abstractmethod
+	def get_tdr_gate_enable(self, trace_name:str):
+		return self._tdr_get("gate_enabled", trace_name)
+	
+	@abstractmethod
+	def set_tdr_gate_type(self, gate_type:str, trace_name:str):
+		self._tdr_set(self.get_tdr_gate_type, "gate_type", gate_type, trace_name)
+	
+	@abstractmethod
+	def get_tdr_gate_type(self, trace_name:str):
+		return self._tdr_get("gate_type", trace_name)
+	
+	@abstractmethod
+	def set_tdr_gate_shape(self, shape:str, trace_name:str):
+		self._tdr_set(self.get_tdr_gate_shape, "gate_shape", shape, trace_name)
+	
+	@abstractmethod
+	def get_tdr_gate_shape(self, trace_name:str):
+		return self._tdr_get("gate_shape", trace_name)
+	
+	@abstractmethod
+	def set_tdr_gate_start(self, time_s:float, trace_name:str):
+		self._tdr_set(self.get_tdr_gate_start, "gate_start", time_s, trace_name)
+		self._dummy_link(trace_name, "gate_start")
+	
+	@abstractmethod
+	def get_tdr_gate_start(self, trace_name:str):
+		return self._tdr_get("gate_start", trace_name)
+	
+	@abstractmethod
+	def set_tdr_gate_stop(self, time_s:float, trace_name:str):
+		self._tdr_set(self.get_tdr_gate_stop, "gate_stop", time_s, trace_name)
+		self._dummy_link(trace_name, "gate_stop")
+	
+	@abstractmethod
+	def get_tdr_gate_stop(self, trace_name:str):
+		return self._tdr_get("gate_stop", trace_name)
+	
+	@abstractmethod
+	def set_tdr_gate_center(self, time_s:float, trace_name:str):
+		self._tdr_set(self.get_tdr_gate_center, "gate_center", time_s, trace_name)
+		self._dummy_link(trace_name, "gate_center")
+	
+	@abstractmethod
+	def get_tdr_gate_center(self, trace_name:str):
+		return self._tdr_get("gate_center", trace_name)
+	
+	@abstractmethod
+	def set_tdr_gate_span(self, time_s:float, trace_name:str):
+		self._tdr_set(self.get_tdr_gate_span, "gate_span", time_s, trace_name)
+		self._dummy_link(trace_name, "gate_span")
+	
+	@abstractmethod
+	def get_tdr_gate_span(self, trace_name:str):
+		return self._tdr_get("gate_span", trace_name)
 	
 	@abstractmethod
 	def set_tdr_edge_time(self, time_s:float, trace_name:str):
@@ -592,9 +837,21 @@ class TDRMixin:
 		'''
 		
 		if self.dummy:
-			return self._dummy_tdr_data(trace_name)
+			idx = self._tdr_slot(trace_name)
+			if idx is None:
+				return None
+			# Invented data, so it has to be written into state here: modify_state() would read
+			# the (empty) tracked value back instead of storing a new one.
+			data = self._dummy_tdr_data(trace_name)
+			self.state.set(["traces", "data"], data, indices=[idx], fragment=self.__state_key__)
+			return data
 		
-		return self._super_hint
+		if self._super_hint is None: # the driver's read failed; don't overwrite the last good sweep
+			return None
+		idx = self._tdr_slot(trace_name)
+		if idx is None:
+			return None
+		return self.modify_state(None, ["traces", "data"], self._super_hint, indices=[idx], fragment=self.__state_key__)
 	
 	def _dummy_tdr_data(self, trace_name:str):
 		''' Synthesizes a plausible step-response TDR trace from the dummy TDR/channel state: a

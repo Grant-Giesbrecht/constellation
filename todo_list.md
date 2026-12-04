@@ -203,7 +203,7 @@ That second branch is what removes the need for a hand-written `dummy_responder`
 
 - **44 `@enabledummy` decorators removed**; 7 remain, all genuinely synthetic or pure actions:
   `Oscilloscope.get_waveform` + the 4 acquisition actions, `PowerSupply.get_measured_output`,
-  `BasicVectorNetworkAnalyzerCtg.get_trace_data`.
+  `VectorNetworkAnalyzerCtg.get_trace_data`.
 - **3 `dummy_responder` overrides deleted outright** (`ArbitraryWaveformGenerator`,
   `DigitalMultimeter`, `SpectrumAnalyzer`) — every case in them was literally
   `self.state.get(<same path>)`, i.e. exactly what the generic branch now does.
@@ -567,7 +567,7 @@ classes; they become redundant (and can't be forgotten by the next state class).
       saved measurement came back without its value. The hook flagged it on the first run.
 - [x] `OscilloscopeMeasurementMixinState` never called `validate()` — now automatic, and it
       validates clean.
-- [x] `BasicVectorNetworkAnalyzerState` never called `validate()` — now automatic, and it
+- [x] `VectorNetworkAnalyzerState` never called `validate()` — now automatic, and it
       validates clean.
 
 ### Found while implementing this
@@ -1251,7 +1251,7 @@ P9 removed the dangling calls that referenced it. Adding it properly means touch
   See `docs/dummy_mode.md`.
 - The driver file has **two identical commented stubs both named `get_num_points`**; one was
   clearly meant to be `set_num_points`.
-- Don't copy the VNA's version as a template — `BasicVectorNetworkAnalyzerCtg.set_num_points`
+- Don't copy the VNA's version as a template — `VectorNetworkAnalyzerCtg.set_num_points`
   is *per-channel* (`["channels", "num_points"]`, `indices=[channel]`). The SA's is a single
   instrument-wide value.
 

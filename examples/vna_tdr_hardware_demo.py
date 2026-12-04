@@ -1,4 +1,4 @@
-''' TDR on a Keysight E5071C with the time-domain analysis option: S11 step response of whatever
+''' TDR on a Keysight E5071C with time-domain analysis: S11 step response of whatever
 is connected to port 1. Swap the address for your instrument, or pass dummy=True to run without one.
 '''
 
@@ -8,7 +8,7 @@ vna = KeysightE5070("TCPIP0::192.168.1.50::INSTR", log)
 print("TDR option reported:", vna.has_tdr_option())
 
 vna.refresh_channels_and_traces()
-vna.add_trace(1, "tdr", BasicVectorNetworkAnalyzerCtg.MEAS_S11)
+vna.add_trace(1, "tdr", VectorNetworkAnalyzerCtg.MEAS_S11)
 
 # Low-pass step mode needs a harmonic frequency grid; this retunes channel 1 to one.
 vna.set_tdr_mode(TDRMixin.MODE_LOWPASS, "tdr")
