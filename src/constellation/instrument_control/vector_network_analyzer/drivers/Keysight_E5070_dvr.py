@@ -208,6 +208,11 @@ class KeysightE5070(BasicVectorNetworkAnalyzerCtg, TDRMixin):
 			self.state.channels[ch] = VNAChannelState(log=self.log)
 			self.state.channels[ch].enabled = True
 
+			# Reading a trace's format means selecting it (below), which moves the highlighted
+			# trace on the front panel. A GUI polls this every few seconds, so note which trace
+			# the user had selected (`SERV:CHAN<ch>:TRAC:ACT?`, manual p.697) and put it back.
+			active_trace = self._parse_int(self.query(f"SERV:CHAN{ch}:TRAC:ACT?"))
+
 			for n in range(1, count+1):
 
 				name = known_names.get((ch, n), f"Ch{ch}_Tr{n}")
@@ -225,6 +230,9 @@ class KeysightE5070(BasicVectorNetworkAnalyzerCtg, TDRMixin):
 
 				self.state.traces[trc_idx] = trace
 				trc_idx += 1
+
+			if active_trace and 1 <= active_trace <= count:
+				self.write(f"CALC{ch}:PAR{active_trace}:SEL")
 
 			self.get_freq_start(ch)
 			self.get_freq_end(ch)

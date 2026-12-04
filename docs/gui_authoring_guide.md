@@ -9,6 +9,9 @@ Three finished examples to read alongside this guide, in order of complexity:
   Copy this one first.
 - `src/constellation/instrument_control/oscilloscope/oscilloscope_gui.py` - adds lazy per-channel
   construction and a manual (non-polled) data capture with a plot.
+- `src/constellation/instrument_control/vector_network_analyzer/vector_network_analyzer_gui.py` -
+  channels that appear *while the panel is open* (boxes are added incrementally from state, never
+  torn down), and a manual sweep capture plotted as magnitude over phase.
 - `src/constellation/instrument_control/arb_waveform_generator/arb_waveform_generator_gui.py` -
   a plot *computed* from settings rather than captured (flagged by one subdued line, detail in its
   tooltip), a channel layout chosen from the View menu, and a control greyed out while the current

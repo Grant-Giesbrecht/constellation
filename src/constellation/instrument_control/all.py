@@ -5,7 +5,7 @@ from constellation.instrument_control.oscilloscope.drivers.Rigol_DS1000E_dvr imp
 # from constellation.instrument_control.to_extended.LeCroy_WaveRunner44Xi_dvr import *
 
 from constellation.instrument_control.vector_network_analyzer.vector_network_analyzer_ctg import *
-# from constellation.instrument_control.vector_network_analyzer.vector_network_analyzer_gui import *
+from constellation.instrument_control.vector_network_analyzer.vector_network_analyzer_gui import *
 from constellation.instrument_control.vector_network_analyzer.drivers.RohdeSchwarz_ZVA_dvr import *
 from constellation.instrument_control.vector_network_analyzer.drivers.Keysight_E5070_dvr import *
 

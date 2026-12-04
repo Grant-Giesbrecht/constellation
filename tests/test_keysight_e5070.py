@@ -330,3 +330,12 @@ def test_has_tdr_option_reads_the_option_list():
 def test_tdr_time_to_distance_is_round_trip():
 	assert tdr_time_to_distance(10e-9) == pytest.approx(1.499, abs=1e-3)       # 10 ns round trip ~ 1.5 m in free space
 	assert tdr_time_to_distance(10e-9, velocity_factor=0.66) == pytest.approx(0.989, abs=1e-3)
+
+def test_refresh_puts_back_the_trace_the_user_had_selected():
+	# Reading a trace's format selects it; the front-panel selection must end where it started.
+	vna = make_canned({**TWO_CHANNELS, "SERV:CHAN1:TRAC:ACT?": "+2", "SERV:CHAN2:TRAC:ACT?": "+1"})
+	vna.refresh_channels_and_traces()
+	
+	sel = [c for c in writes(vna) if c.endswith(":SEL")]
+	assert [c for c in sel if c.startswith("CALC1")][-1] == "CALC1:PAR2:SEL"
+	assert [c for c in sel if c.startswith("CALC2")][-1] == "CALC2:PAR1:SEL"
