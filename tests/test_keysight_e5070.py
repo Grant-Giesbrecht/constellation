@@ -507,3 +507,25 @@ def test_dummy_ports_follow_the_channel_while_coupled_and_decouple_on_a_port_set
 	vna.set_rf_power(-45, channel=1, port=2)
 	vna.set_rf_power(-12, channel=1)            # a global set re-couples too
 	assert vna.get_couple_port_power(1) is True and vna.get_rf_power(1, 2) == -12
+
+
+def test_a_channel_setter_reads_back_and_updates_that_channel_not_channel_one():
+	""" The category's setters passed `self.get_freq_start` etc. as the readback with no arguments,
+	so every one of them read CHANNEL 1 whatever channel had been set - channel 2's state was never
+	updated, and channel 1's was overwritten with its own value. """
+	vna = make_canned({**TWO_CHANNELS, "SENS1:FREQ:STAR?": "+1.0E+6", "SENS2:FREQ:STAR?": "+7.0E+6",
+		"SENS2:FREQ:STOP?": "+8.0E+6", "SENS2:SWE:POIN?": "+401", "SENS2:BAND?": "+5.0E+3", "SENS2:CORR:STAT?": "1"})
+	vna.refresh_channels_and_traces()
+	vna.relay.sent.clear()
+	
+	vna.set_freq_start(7e6, channel=2)
+	vna.set_freq_end(8e6, channel=2)
+	vna.set_num_points(401, channel=2)
+	vna.set_res_bandwidth(5e3, channel=2)
+	vna.set_cal_enabled(True, channel=2)
+	
+	queried = [c for c in vna.relay.sent if c.endswith("?")]
+	assert queried == ["SENS2:FREQ:STAR?", "SENS2:FREQ:STOP?", "SENS2:SWE:POIN?", "SENS2:BAND?", "SENS2:CORR:STAT?"]
+	ch2 = vna.state.channels[2]
+	assert (ch2.freq_start, ch2.freq_end, ch2.num_points, ch2.res_bw, ch2.cal_enabled) == (7e6, 8e6, 401, 5e3, True)
+	assert vna.state.channels[1].freq_start == 1e6

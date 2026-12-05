@@ -323,7 +323,7 @@ class VectorNetworkAnalyzerCtg(Driver):
 	
 	@abstractmethod
 	def set_freq_start(self, f_Hz:float, channel:int=1):
-		self.modify_state(self.get_freq_start, ["channels", "freq_start"], f_Hz, indices=[channel])
+		self.modify_state(lambda: self.get_freq_start(channel), ["channels", "freq_start"], f_Hz, indices=[channel])
 	
 	@abstractmethod
 	def get_freq_start(self, channel:int=1):
@@ -331,7 +331,7 @@ class VectorNetworkAnalyzerCtg(Driver):
 	
 	@abstractmethod
 	def set_freq_end(self, f_Hz:float, channel:int=1):
-		self.modify_state(self.get_freq_end, ["channels", "freq_end"], f_Hz, indices=[channel])
+		self.modify_state(lambda: self.get_freq_end(channel), ["channels", "freq_end"], f_Hz, indices=[channel])
 	
 	@abstractmethod
 	def get_freq_end(self, channel:int=1):
@@ -339,7 +339,7 @@ class VectorNetworkAnalyzerCtg(Driver):
 	
 	@abstractmethod
 	def set_num_points(self, points:int, channel:int=1):
-		self.modify_state(self.get_num_points, ["channels", "num_points"], points, indices=[channel])
+		self.modify_state(lambda: self.get_num_points(channel), ["channels", "num_points"], points, indices=[channel])
 	
 	@abstractmethod
 	def get_num_points(self, channel:int=1):
@@ -347,7 +347,7 @@ class VectorNetworkAnalyzerCtg(Driver):
 	
 	@abstractmethod
 	def set_res_bandwidth(self, rbw_Hz:float, channel:int=1):
-		self.modify_state(self.get_res_bandwidth, ["channels", "res_bw"], rbw_Hz, indices=[channel])
+		self.modify_state(lambda: self.get_res_bandwidth(channel), ["channels", "res_bw"], rbw_Hz, indices=[channel])
 	
 	@abstractmethod
 	def get_res_bandwidth(self, channel:int=1):
@@ -355,7 +355,7 @@ class VectorNetworkAnalyzerCtg(Driver):
 	
 	@abstractmethod
 	def set_cal_enabled(self, enable:bool, channel:int=1):
-		self.modify_state(self.get_cal_enabled, ["channels", "cal_enabled"], enable, indices=[channel])
+		self.modify_state(lambda: self.get_cal_enabled(channel), ["channels", "cal_enabled"], enable, indices=[channel])
 	
 	@abstractmethod
 	def get_cal_enabled(self, channel:int=1):
