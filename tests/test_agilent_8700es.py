@@ -215,3 +215,86 @@ def test_dummy_mode_constructs_and_reads_back():
 	assert vna.get_freq_start() is not None and vna.get_couple_port_power(1) is True
 	vna.set_rf_power(-30, channel=1, port=2)
 	assert vna.get_rf_power(1, 2) == -30 and vna.get_couple_port_power(1) is False
+
+
+# ---- Regressions from the first real-hardware session ----
+
+def test_a_channel_number_is_accepted_as_the_trace_identifier():
+	""" `vna.get_trace_data(1)` failed with "Trace '1' does not exist" because traces are addressed by
+	name ("Ch1"). A channel has exactly one trace, so its number is accepted too. """
+	vna, relay = _vna()
+	relay.s[2]["POIN"] = 5
+	vna.refresh_channels_and_traces()
+
+	by_number = vna.get_trace_data(2)
+	by_name = vna.get_trace_data("Ch2")
+
+	assert by_number is not None and len(by_number["y"]) == 5
+	assert list(by_number["y"]) == list(by_name["y"])
+	assert vna.state.traces[vna._get_trace_idx(2)].data["y"] is not None
+
+def test_a_channel_number_follows_a_renamed_trace():
+	vna, _ = _vna()
+	vna.refresh_channels_and_traces()
+	vna.add_trace(3, "mine", Ctg.MEAS_S22)
+	assert vna._get_trace_idx(3) == vna._get_trace_idx("mine") is not None
+	assert vna._address_of(3) == 3
+
+def test_an_unknown_trace_fails_once_with_the_known_names_and_no_state_error(capsys):
+	""" The driver's real error used to be followed by "Cannot set state. Parameter traces is an
+	IndexedList and requires indices[0]" from the category writing into state at index None. """
+	log = plf.LogPile()
+	log.terminal_level = plf.ERROR
+	vna = Agilent8700ES("fake", log, relay=_Fake8700())
+	vna.online = True
+	vna.refresh_channels_and_traces()
+	capsys.readouterr()
+
+	assert vna.get_trace_data(9) is None
+	assert vna.get_trace_data("nope") is None
+
+	out = capsys.readouterr().out
+	assert "Cannot set state" not in out and "requires indices" not in out
+	assert out.count("does not exist") == 2 and "'Ch1'" in out   # says what the valid names are
+
+def test_a_failed_read_does_not_overwrite_the_last_good_sweep():
+	vna, relay = _vna()
+	relay.s[1]["POIN"] = 4
+	vna.refresh_channels_and_traces()
+	good = vna.get_trace_data("Ch1")
+	stored = vna.state.traces[vna._get_trace_idx("Ch1")].data
+
+	orig = relay.read
+	relay.read = lambda: (True, "garbage") if len(relay.queue) < 3 else orig()
+	assert vna.get_trace_data("Ch1") is None
+	assert vna.state.traces[vna._get_trace_idx("Ch1")].data is stored
+
+def test_a_bad_point_drains_the_rest_so_the_next_query_is_not_poisoned():
+	vna, relay = _vna()
+	relay.s[1]["POIN"] = 6
+	vna.refresh_channels_and_traces()
+
+	orig = relay.read
+	def read():
+		ok, line = orig()
+		return (ok, "garbage") if len(relay.queue) == 4 else (ok, line)   # the 2nd point arrives corrupted
+	relay.read = read
+	assert vna.get_trace_data("Ch1") is None
+	assert relay.queue == []                                                       # nothing left in the buffer
+
+def test_channel_switches_and_data_reads_use_the_long_timeout():
+	vna, relay = _vna()
+	entered = []
+	import contextlib
+
+	@contextlib.contextmanager
+	def spy():
+		entered.append(True)
+		yield
+	relay.long_operation = spy
+	vna.refresh_channels_and_traces()
+	n_refresh = len(entered)
+
+	vna.get_trace_data("Ch1")
+	assert n_refresh >= 4          # each channel switch (OPC? can wait out a whole sweep)
+	assert len(entered) > n_refresh  # and the array read

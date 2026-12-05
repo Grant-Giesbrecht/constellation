@@ -96,7 +96,19 @@ class Agilent8700ES(VectorNetworkAnalyzerCtg):
 		self.write("RST")
 		self._trace_addr.clear()
 
-	def _get_trace_idx(self, trace_name:str) -> int:
+	def _trace_name(self, trace):
+		''' A trace identifier as the name used in state. A channel has exactly one trace, so a
+		channel NUMBER (1, 2, ...) is accepted as well as its name ("Ch1"). Anything unknown is
+		returned unchanged for the caller to reject. '''
+
+		if isinstance(trace, int) and not isinstance(trace, bool):
+			for name, ch in self._trace_addr.items():
+				if ch == trace:
+					return name
+		return trace
+
+	def _get_trace_idx(self, trace_name) -> int:
+		trace_name = self._trace_name(trace_name)
 		for idx, tr in self.state.traces.populated_items():
 			if tr.id_str == trace_name:
 				return idx
@@ -106,13 +118,15 @@ class Agilent8700ES(VectorNetworkAnalyzerCtg):
 		''' The instrument never sees the name, so the only rule is that it can identify a trace. '''
 		return isinstance(name, str) and name.strip() != ""
 
-	def _address_of(self, trace_name:str):
-		''' The channel a trace name belongs to, or None (with an error logged). '''
+	def _address_of(self, trace_name):
+		''' The channel a trace (name or channel number) belongs to, or None (with an error logged). '''
 
-		if trace_name not in self._trace_addr:
-			self.error(f"Trace >'{trace_name}'< does not exist!")
+		resolved = self._trace_name(trace_name)
+		if resolved not in self._trace_addr:
+			known = ", ".join(f"'{n}'" for n in self._trace_addr) or "none - run refresh_state() first"
+			self.error(f"Trace >'{trace_name}'< does not exist! Known traces: {known}.")
 			return None
-		return self._trace_addr[trace_name]
+		return self._trace_addr[resolved]
 
 	def _select(self, channel:int):
 		''' Makes `channel` the active channel, which every other command here acts on. `OPC?`
@@ -121,7 +135,11 @@ class Agilent8700ES(VectorNetworkAnalyzerCtg):
 
 		if channel == self._held_channel:
 			return
-		self.query(f"OPC?;CHAN{channel};")
+
+		# CHAN<n> is OPC-compatible, so the OPC? answer can wait for a whole sweep on the new
+		# channel; a slow one (narrow IF bandwidth, many points) would outlast the short text timeout.
+		with self.long_operation():
+			self.query(f"OPC?;CHAN{channel};")
 
 	def _flag(self, command:str) -> bool:
 		''' Asks a `<COMMAND>?;`-style yes/no setting (answers 1 or 0). '''
@@ -349,26 +367,37 @@ class Agilent8700ES(VectorNetworkAnalyzerCtg):
 		self._select(channel)
 
 		points = self._parse_int(self.query("POIN?"))
-		f_start = float(self.query("STAR?"))
-		f_stop = float(self.query("STOP?"))
-		if not points:
-			self.error(f"Could not read the point count for trace >'{trace_name}'<.")
+		try:
+			f_start = float(self.query("STAR?"))
+			f_stop = float(self.query("STOP?"))
+		except ValueError:
+			f_start = f_stop = None
+		if not points or f_start is None:
+			self.error(f"Could not read the sweep settings for trace >'{trace_name}'<.")
 			return None
 
 		# ASCII, comma-delimited pairs, each terminated by a line feed - which is the relay's read
-		# terminator, so it comes back one point per read.
-		self.write("FORM4")
-		self.write("OUTPDATA")
-
+		# terminator, so it comes back one point per read. The first read can wait on a sweep that
+		# is still running, hence the long timeout.
 		y_data = []
-		for n in range(points):
-			line = self.read()
-			try:
-				re, im = (float(v) for v in line.strip().split(","))
-			except ValueError:
-				self.error(f"Point {n+1} of {points} for trace >'{trace_name}'< was not a real/imaginary pair: >{line}<.")
-				return None
-			y_data.append(complex(re, im))
+		with self.long_operation():
+			self.write("FORM4")
+			self.write("OUTPDATA")
+
+			for n in range(points):
+				line = self.read()
+				try:
+					re, im = (float(v) for v in line.strip().split(","))
+				except ValueError:
+					self.error(f"Point {n+1} of {points} for trace >'{trace_name}'< was not a real/imaginary pair: >{line}<.")
+
+					# The instrument is still holding the rest of the array. Left unread, the next
+					# query would receive a stale data point as its answer, so drain it.
+					for _ in range(points - n - 1):
+						if not self.read():
+							break
+					return None
+				y_data.append(complex(re, im))
 
 		freqs_Hz = list(np.linspace(f_start, f_stop, points))
 		return {'x': freqs_Hz, 'y': np.array(y_data), 'x_units': 'Hz', 'y_units': 'S-parameter, complex, unitless'}

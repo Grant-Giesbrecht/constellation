@@ -374,7 +374,14 @@ class VectorNetworkAnalyzerCtg(Driver):
 	@abstractmethod
 	@enabledummy
 	def get_trace_data(self, trace_name:str):
-		return self.modify_state(None, ["traces", "data"], self._super_hint, indices=[self._get_trace_idx(trace_name)])
+		# No such trace, or the driver's read failed: there is nothing to record. Going on would
+		# try to write into state at index None and log a second, misleading error on top of
+		# the driver's real one (and, for a failed read, overwrite the last good sweep with None).
+		idx = self._get_trace_idx(trace_name)
+		if idx is None or self._super_hint is None:
+			return None
+		
+		return self.modify_state(None, ["traces", "data"], self._super_hint, indices=[idx])
 	
 	@abstractmethod
 	def set_rf_enable(self, enable:bool):
