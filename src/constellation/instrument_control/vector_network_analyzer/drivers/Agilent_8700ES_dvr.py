@@ -71,12 +71,15 @@ class Agilent8700ES(VectorNetworkAnalyzerCtg):
 	MAX_CHANNELS = 4
 	MAX_PORTS = 2
 
-	def __init__(self, address:str, log:plf.LogPile, relay:CommandRelay=None, expected_idn:str="87", **kwargs):
+	def __init__(self, address:str, log:plf.LogPile, relay:CommandRelay=None, expected_idn:str="87", sweep_on_read:bool=False, **kwargs):
 		''' Args:
 			expected_idn (str): Default "87" matches the model field of the instrument's reply
 				("HEWLETT PACKARD,8720ES,serial,firmware" - the vendor reads HEWLETT PACKARD on
 				older firmware and may read Agilent on newer, so only the model is checked). It
 				also accepts any other 87xx, so pass your exact model for a stricter check.
+			sweep_on_read (bool): If True, `get_trace_data()` first takes one fresh sweep
+				(`SING`, waited on) so the data is a complete sweep, not one caught mid-update.
+				Default False reads what is on screen. See `single_sweep()`.
 		'''
 
 		# name -> channel. Declared before super().__init__() because dummy mode runs
@@ -85,6 +88,10 @@ class Agilent8700ES(VectorNetworkAnalyzerCtg):
 		# While refresh_channels_and_traces() is working through one channel, the channel it has
 		# already made active, so the per-parameter getters don't re-select it each time.
 		self._held_channel = None
+		# True once refresh_channels_and_traces() has read each trace's measurement and format.
+		# Until then traces are only placeholders (see _ensure_traces_discovered).
+		self._described = False
+		self.sweep_on_read = sweep_on_read
 
 		super().__init__(address, log, relay=relay, expected_idn=expected_idn,
 			max_channels=self.MAX_CHANNELS, max_traces=self.MAX_CHANNELS, **kwargs)
@@ -95,13 +102,62 @@ class Agilent8700ES(VectorNetworkAnalyzerCtg):
 
 		self.write("RST")
 		self._trace_addr.clear()
+		self.state.traces.clear()
+		self._described = False
+
+	def _ensure_traces_discovered(self) -> bool:
+		''' Overrides the category's lookup with a free one. Traces here are fixed (one per
+		channel, `Ch1`..`Ch4`), so they are created as placeholders with NO instrument traffic;
+		reading a trace needs only its channel number. Measurement and format stay unknown until
+		`refresh_channels_and_traces()` reads them. '''
+
+		if self.dummy or self._discovering or any(True for _ in self.state.traces):
+			return False
+
+		self._trace_addr = {}
+		idx = self.first_trace
+		for ch in range(self.first_channel, self.first_channel + self.max_channels):
+			trace = VNATraceState(log=self.log)
+			trace.enabled = True
+			trace.channel = ch
+			trace.id_str = f"Ch{ch}"
+			self.state.traces[idx] = trace
+			self._trace_addr[trace.id_str] = ch
+			idx += 1
+		return True
+
+	def find_trace(self, meas:str, format:str=VectorNetworkAnalyzerCtg.FORM_LOG_MAG) -> str:
+		''' Name of a trace with this measurement and format. Needs each trace's measurement, which
+		only a full refresh reads, so one is done first if it hasn't been. '''
+
+		if not self._described and not self.dummy:
+			self.refresh_channels_and_traces()
+		return super().find_trace(meas, format)
+
+	def _active_channel(self):
+		''' The channel the front panel currently has active (`OUTPCHAN`), or None. '''
+		return self._parse_int(self.query("OUTPCHAN"))
+
+	def single_sweep(self) -> bool:
+		''' Takes one fresh sweep on the active channel and waits for it (`HOLD`, `SING`, `OPC?`;
+		the instrument then stays on hold). For repeatable captures, so that `get_trace_data()`
+		never reads a sweep still being drawn. Returns True once the sweep finished. '''
+
+		with self.long_operation():
+			self.write("HOLD")
+			ok = self.query("OPC?;SING;") != ""
+		return ok
 
 	def _trace_name(self, trace):
 		''' A trace identifier as the name used in state. A channel has exactly one trace, so a
-		channel NUMBER (1, 2, ...) is accepted as well as its name ("Ch1"). Anything unknown is
-		returned unchanged for the caller to reject. '''
+		channel NUMBER (1, 2, ...) is accepted as well as its name ("Ch1"), and None means the
+		active channel. Anything unknown is returned unchanged for the caller to reject. '''
+
+		if trace is None:
+			trace = self._active_channel()
 
 		if isinstance(trace, int) and not isinstance(trace, bool):
+			self._ensure_traces_discovered() # a first call needs no refresh_state() beforehand
 			for name, ch in self._trace_addr.items():
 				if ch == trace:
 					return name
@@ -109,6 +165,7 @@ class Agilent8700ES(VectorNetworkAnalyzerCtg):
 
 	def _get_trace_idx(self, trace_name) -> int:
 		trace_name = self._trace_name(trace_name)
+		self._ensure_traces_discovered()
 		for idx, tr in self.state.traces.populated_items():
 			if tr.id_str == trace_name:
 				return idx
@@ -123,7 +180,10 @@ class Agilent8700ES(VectorNetworkAnalyzerCtg):
 
 		resolved = self._trace_name(trace_name)
 		if resolved not in self._trace_addr:
-			known = ", ".join(f"'{n}'" for n in self._trace_addr) or "none - run refresh_state() first"
+			self._ensure_traces_discovered()
+			resolved = self._trace_name(trace_name)
+		if resolved not in self._trace_addr:
+			known = ", ".join(f"'{n}'" for n in self._trace_addr) or "none"
 			self.error(f"Trace >'{trace_name}'< does not exist! Known traces: {known}.")
 			return None
 		return self._trace_addr[resolved]
@@ -168,6 +228,7 @@ class Agilent8700ES(VectorNetworkAnalyzerCtg):
 
 		original = self._parse_int(self.query("OUTPCHAN"))
 
+		self._described = True
 		try:
 			for ch in range(self.first_channel, self.first_channel + self.max_channels):
 
@@ -226,7 +287,7 @@ class Agilent8700ES(VectorNetworkAnalyzerCtg):
 
 	@superreturn
 	def set_num_points(self, points:int, channel:int=1):
-		''' The instrument snaps to one of its own point counts (3, 11, 26, 51, 101, 201, 401, 801,
+		''' The instrument snaps to one of its own point counts (3, 11, 21, 26, 51, 101, 201, 401, 801,
 		1601); the category reads the value back, so the state shows what it accepted. '''
 		self._select(channel)
 		self.write(f"POIN{int(points)}")
@@ -318,6 +379,8 @@ class Agilent8700ES(VectorNetworkAnalyzerCtg):
 		measurement, so this REPLACES whatever it was measuring (and its previous name). Returns
 		True on success. '''
 
+		self._ensure_traces_discovered() # so a name already in use is noticed
+
 		if measurement not in MEASUREMENT_CODES:
 			self.error(f"Unrecognized measurement >{measurement}<. Aborting add_trace.")
 			return False
@@ -347,7 +410,7 @@ class Agilent8700ES(VectorNetworkAnalyzerCtg):
 		return True
 
 	@superreturn
-	def get_trace_data(self, trace_name:str):
+	def get_trace_data(self, trace_name=None):
 		''' Returns the trace as complex, error-corrected S-parameter data (`OUTPDATA`).
 
 		Channel Data:
@@ -355,7 +418,11 @@ class Agilent8700ES(VectorNetworkAnalyzerCtg):
 			* y: complex S-parameter
 			* x_units / y_units
 
-		Reads the sweep as it is, without triggering one, so on a continuously sweeping
+		Args:
+			trace_name: A trace name ("Ch1"), a channel number (1), or None for whichever channel
+				is active on the front panel.
+
+		Reads the sweep as it is unless `sweep_on_read` is set, so on a continuously sweeping
 		instrument it can catch a sweep in progress. Returns None if the trace doesn't exist or a
 		point can't be read.
 		'''
@@ -365,6 +432,8 @@ class Agilent8700ES(VectorNetworkAnalyzerCtg):
 			return None
 
 		self._select(channel)
+		if self.sweep_on_read:
+			self.single_sweep()
 
 		points = self._parse_int(self.query("POIN?"))
 		try:

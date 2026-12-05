@@ -116,6 +116,8 @@ class KeysightE5070(VectorNetworkAnalyzerCtg, TDRMixin):
 	def _get_trace_idx(self, trace_name:str) -> int:
 		''' Returns the state index for the requested trace, or None if not found. '''
 
+		self._ensure_traces_discovered()
+
 		for idx, tr in self.state.traces.populated_items():
 			if tr.id_str == trace_name:
 				return idx
@@ -149,6 +151,9 @@ class KeysightE5070(VectorNetworkAnalyzerCtg, TDRMixin):
 
 	def _address_of(self, trace_name:str):
 		''' (channel, trace number) for a trace name, or None (with an error logged). '''
+
+		if trace_name not in self._trace_addr:
+			self._ensure_traces_discovered() # a first call needs no refresh_state() beforehand
 
 		if trace_name not in self._trace_addr:
 			self.error(f"Trace >'{trace_name}'< does not exist!")
@@ -346,6 +351,8 @@ class KeysightE5070(VectorNetworkAnalyzerCtg, TDRMixin):
 	def add_trace(self, channel:int, trace_name:str, measurement:str) -> bool:
 		''' Adds a trace measuring `measurement` to an existing channel. Returns True on success.
 		Creating a new channel is not supported. '''
+
+		self._ensure_traces_discovered()
 
 		if measurement not in MEASUREMENT_CODES:
 			self.error(f"Unrecognized measurement >{measurement}<. Aborting add_trace.")

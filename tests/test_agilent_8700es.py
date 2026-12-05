@@ -62,7 +62,9 @@ class _Fake8700(CommandRelay):
 		self.sent.append(cmd)
 		reply = None
 		for part in cmd.split(";"):
-			if part.strip(): reply = self._do(part)
+			if part.strip():
+				r = self._do(part)
+				reply = r if r is not None else reply
 		return True, reply if reply is not None else ""
 
 	def read(self):
@@ -298,3 +300,78 @@ def test_channel_switches_and_data_reads_use_the_long_timeout():
 	vna.get_trace_data("Ch1")
 	assert n_refresh >= 4          # each channel switch (OPC? can wait out a whole sweep)
 	assert len(entered) > n_refresh  # and the array read
+
+
+# ---- Discovery must not require refresh_state() ----
+
+def test_first_call_on_a_trace_needs_no_refresh_state_and_visits_only_its_channel():
+	""" get_trace_data() on a fresh driver failed with "does not exist" until refresh_state() ran. """
+	vna, relay = _vna()
+	relay.s[1]["POIN"] = 5
+	assert not list(vna.state.traces)          # nothing discovered yet
+
+	relay.sent.clear()
+	by_number = vna.get_trace_data(1)
+	assert by_number is not None and len(by_number["y"]) == 5
+	assert [t.id_str for t in vna.state.traces] == ["Ch1", "Ch2", "Ch3", "Ch4"]
+	assert [c for c in relay.sent if c.startswith("OPC?;CHAN")] == ["OPC?;CHAN1;"]   # no full scan
+
+	vna2, relay2 = _vna()
+	relay2.s[1]["POIN"] = 5
+	assert vna2.get_trace_data("Ch1") is not None
+
+def test_discovery_runs_once_and_an_unknown_name_afterwards_is_a_real_error():
+	vna, relay = _vna()
+	vna.get_trace_data("Ch1")
+	relay.sent.clear()
+	assert vna.get_trace_data("nope") is None
+	assert not any(c.startswith("OPC?;CHAN") for c in relay.sent)   # no re-scan for a bad name
+
+def test_add_trace_and_find_trace_discover_first():
+	vna, relay = _vna()
+	assert vna.add_trace(2, "through", Ctg.MEAS_S12)
+	assert vna.find_trace(Ctg.MEAS_S11) == "Ch1"
+
+
+
+# ---- Placeholder traces, active-channel reads, single sweep ----
+
+def test_get_trace_data_none_reads_the_active_channel():
+	vna, relay = _vna(active=3)
+	relay.s[3]["POIN"] = 4
+	data = vna.get_trace_data()
+	assert data is not None and len(data["y"]) == 4
+	assert relay.active == 3
+	assert vna.state.traces[vna._get_trace_idx("Ch3")].data["y"] is not None
+
+def test_find_trace_refreshes_first_because_placeholders_have_no_measurement():
+	vna, relay = _vna()
+	vna.get_trace_data(1)                      # placeholders only
+	assert vna.find_trace(Ctg.MEAS_S22) == "Ch4"
+
+def test_single_sweep_holds_triggers_and_waits():
+	vna, relay = _vna()
+	relay.sent.clear()
+	assert vna.single_sweep()
+	assert relay.sent == ["HOLD", "OPC?;SING;"]
+
+def test_sweep_on_read_sweeps_before_reading_data():
+	vna, relay = _vna(sweep_on_read=True)
+	relay.s[1]["POIN"] = 3
+	relay.sent.clear()
+	vna.get_trace_data(1)
+	assert relay.sent.index("OPC?;SING;") < relay.sent.index("OUTPDATA")
+
+def test_default_does_not_trigger_a_sweep():
+	vna, relay = _vna()
+	relay.s[1]["POIN"] = 3
+	relay.sent.clear()
+	vna.get_trace_data(1)
+	assert "OPC?;SING;" not in relay.sent
+
+def test_preset_forgets_traces_so_they_are_recreated_not_orphaned():
+	vna, relay = _vna()
+	vna.get_trace_data(1)
+	vna.preset()
+	relay.s[1]["POIN"] = 3
+	assert vna.get_trace_data("Ch1") is not None

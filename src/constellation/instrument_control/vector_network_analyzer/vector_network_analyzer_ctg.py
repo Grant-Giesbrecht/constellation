@@ -302,10 +302,45 @@ class VectorNetworkAnalyzerCtg(Driver):
 			self.error(f"Failed to respond to dummy instruction. ({e})")
 			return None
 	
+	# True while a discovery started by _ensure_traces_discovered() is running, so the lookups the
+	# refresh itself makes can't start another.
+	_discovering = False
+	
+	def _ensure_traces_discovered(self) -> bool:
+		''' Looks the instrument's channels and traces up if none are known yet, so that a first
+		call on a trace works without a refresh_state() beforehand. refresh_state() is a convenience
+		for re-reading everything, not a prerequisite for using the instrument.
+		
+		Traces appear in state only through refresh_channels_and_traces(), so "no traces in state"
+		means discovery hasn't happened. Called by each driver where a trace lookup would otherwise
+		fail; does nothing in dummy mode, which seeds its own trace, or if traces are already known
+		(an unknown NAME is then a real error, not a stale state).
+		
+		Returns:
+			bool: True if a discovery ran now.
+		'''
+		
+		if self.dummy or self._discovering:
+			return False
+		
+		if any(True for _ in self.state.traces):
+			return False
+		
+		self._discovering = True
+		try:
+			self.debug("No traces known yet - discovering channels and traces.")
+			self.refresh_channels_and_traces()
+		finally:
+			self._discovering = False
+		
+		return True
+	
 	def find_trace(self, meas:str, format:str=FORM_LOG_MAG) -> str:
 		''' Looks for a trace with the specified measurement and format, and if found,
 		returns the trace's name. Returns NOne if no such trace is found.
 		'''
+		
+		self._ensure_traces_discovered()
 		
 		for tr in self.state.traces:
 			if (tr.measurement == meas) and (tr.format == format):
@@ -373,7 +408,7 @@ class VectorNetworkAnalyzerCtg(Driver):
 	
 	@abstractmethod
 	@enabledummy
-	def get_trace_data(self, trace_name:str):
+	def get_trace_data(self, trace_name:str=None):
 		# No such trace, or the driver's read failed: there is nothing to record. Going on would
 		# try to write into state at index None and log a second, misleading error on top of
 		# the driver's real one (and, for a failed read, overwrite the last good sweep with None).

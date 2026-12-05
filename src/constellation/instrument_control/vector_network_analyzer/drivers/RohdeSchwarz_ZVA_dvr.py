@@ -36,6 +36,8 @@ class RohdeSchwarzZVA(VectorNetworkAnalyzerCtg):
 		''' Returns the index for the requested trace. Returns NOne if not found.
 		'''
 		
+		self._ensure_traces_discovered()
+		
 		for idx, tr in self.state.traces.populated_items():
 			if tr.id_str == trace_name:
 				return idx
@@ -373,7 +375,8 @@ class RohdeSchwarzZVA(VectorNetworkAnalyzerCtg):
 			self.log.error(f"Unrecognized measurement!")
 			return False
 		
-		# Check that trace doesn't already exist
+		# Check that trace doesn't already exist (looking the traces up first if none are known yet)
+		self._ensure_traces_discovered()
 		exist_trace_names = [tr.id_str for tr in self.state.traces]
 		if trace_name in exist_trace_names:
 			self.error(f"Trace name >'{trace_name}'< already exists. Aborting add_trace.")
@@ -406,7 +409,8 @@ class RohdeSchwarzZVA(VectorNetworkAnalyzerCtg):
 			* y_units: UNits of y-axis
 		'''
 		
-		# Check that trace exists
+		# Check that trace exists (looking the traces up first if none are known yet)
+		self._ensure_traces_discovered()
 		exist_trace_names = [tr.id_str for tr in self.state.traces]
 		if trace_name not in exist_trace_names:
 			self.log.error(f"Trace >'{trace_name}'< does not exist!")
